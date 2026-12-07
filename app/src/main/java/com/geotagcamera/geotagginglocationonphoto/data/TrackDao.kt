@@ -1,6 +1,7 @@
 package com.geotagcamera.geotagginglocationonphoto.data
 
 import androidx.room.Dao
+import androidx.room.Delete
 import androidx.room.Insert
 import androidx.room.OnConflictStrategy
 import androidx.room.Query
@@ -27,6 +28,9 @@ interface TrackDao {
     @Query("DELETE FROM track_sessions WHERE id = :sessionId")
     suspend fun deleteSession(sessionId: Long)
 
+    @Query("DELETE FROM track_sessions WHERE id = :sessionId")
+    suspend fun deleteSessionById(sessionId: Long)
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertPoint(point: TrackPointEntity): Long
 
@@ -41,6 +45,18 @@ interface TrackDao {
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertTag(tag: TagEntity): Long
+
+    @Update
+    suspend fun updateTag(tag: TagEntity)
+
+    @Delete
+    suspend fun deleteTag(tag: TagEntity)
+
+    @Query("DELETE FROM tags WHERE id = :tagId")
+    suspend fun deleteTagById(tagId: Long)
+
+    @Query("SELECT COUNT(*) FROM tags WHERE sessionId = :sessionId")
+    fun getTagCountFlow(sessionId: Long): Flow<Int>
 
     @Query("SELECT * FROM tags WHERE sessionId = :sessionId ORDER BY timestampEpochMs ASC")
     suspend fun getTagsForSession(sessionId: Long): List<TagEntity>

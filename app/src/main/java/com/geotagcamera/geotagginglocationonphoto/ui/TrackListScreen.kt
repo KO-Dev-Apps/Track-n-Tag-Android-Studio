@@ -26,6 +26,8 @@ import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.FileOpen
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -33,11 +35,14 @@ import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -53,10 +58,12 @@ import com.geotagcamera.geotagginglocationonphoto.data.AppDatabase
 import com.geotagcamera.geotagginglocationonphoto.data.TrackSessionEntity
 import com.geotagcamera.geotagginglocationonphoto.export.ExportService
 import com.geotagcamera.geotagginglocationonphoto.service.TrackingService
+import com.geotagcamera.geotagginglocationonphoto.util.FileHelper
 import com.geotagcamera.geotagginglocationonphoto.util.TrackImportHelper
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -74,6 +81,8 @@ fun TrackListScreen(
 
     var showNewTrackDialog by remember { mutableStateOf(false) }
     var newTrackName by remember { mutableStateOf("") }
+    var deletingSession by remember { mutableStateOf<TrackSessionEntity?>(null) }
+    var selectedTrackOption by remember { mutableStateOf<TrackSessionEntity?>(null) }
 
     val filePickerLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument()
@@ -147,14 +156,7 @@ fun TrackListScreen(
                         TrackItemCard(
                             session = session,
                             onClick = {
-                                val intent = Intent(context, TrackingService::class.java).apply {
-                                    action = TrackingService.ACTION_SET_ACTIVE_SESSION
-                                    putExtra(TrackingService.EXTRA_SESSION_ID, session.id)
-                                }
-                                context.startService(intent)
-                                Toast.makeText(context, "Sesi aktif diubah ke: ${session.name}", Toast.LENGTH_SHORT).show()
-                                onSelectSession(session.id)
-                                onClose()
+                                selectedTrackOption = session
                             },
                             onExport = {
                                 scope.launch(Dispatchers.IO) {
@@ -162,7 +164,7 @@ fun TrackListScreen(
                                     withContext(Dispatchers.Main) {
                                         if (result.kmlFile != null) {
                                             Toast.makeText(context, "Track berhasil diekspor!", Toast.LENGTH_SHORT).show()
-                                            ExportService.shareFile(context, result.kmlFile!!, "application/vnd.google-earth.kml+xml")
+                                            ExportService.shareFile(context, result.kmlFile, "application/vnd.google-earth.kml+xml")
                                         } else {
                                             Toast.makeText(context, "Gagal mengekspor track", Toast.LENGTH_SHORT).show()
                                         }
@@ -170,18 +172,86 @@ fun TrackListScreen(
                                 }
                             },
                             onDelete = {
-                                scope.launch(Dispatchers.IO) {
-                                    db.trackDao().deletePointsForSession(session.id)
-                                    db.trackDao().deleteSession(session.id)
-                                    withContext(Dispatchers.Main) {
-                                        Toast.makeText(context, "Track dihapus", Toast.LENGTH_SHORT).show()
-                                    }
-                                }
+                                deletingSession = session
                             }
                         )
                     }
                 }
             }
+        }
+
+        // Option Bottom Sheet when a track is clicked
+        if (selectedTrackOption != null) {
+            TrackOptionSheet(
+                session = selectedTrackOption!!,
+                onOpenTrack = {
+                    val target = selectedTrackOption!!
+                    selectedTrackOption = null
+                    val intent = Intent(context, TrackingService::class.java).apply {
+                        action = TrackingService.ACTION_SET_ACTIVE_SESSION
+                        putExtra(TrackingService.EXTRA_SESSION_ID, target.id)
+                    }
+                    context.startService(intent)
+                    Toast.makeText(context, "Sesi aktif diubah ke: ${target.name}", Toast.LENGTH_SHORT).show()
+                    onSelectSession(target.id)
+                    onClose()
+                },
+                onExportTrack = {
+                    val target = selectedTrackOption!!
+                    selectedTrackOption = null
+                    scope.launch(Dispatchers.IO) {
+                        val result = ExportService.exportTrackSession(context, target.id)
+                        withContext(Dispatchers.Main) {
+                            if (result.kmlFile != null) {
+                                Toast.makeText(context, "Track berhasil diekspor!", Toast.LENGTH_SHORT).show()
+                                ExportService.shareFile(context, result.kmlFile, "application/vnd.google-earth.kml+xml")
+                            } else {
+                                Toast.makeText(context, "Gagal mengekspor track", Toast.LENGTH_SHORT).show()
+                            }
+                        }
+                    }
+                },
+                onDeleteTrack = {
+                    val target = selectedTrackOption!!
+                    selectedTrackOption = null
+                    deletingSession = target
+                },
+                onDismiss = { selectedTrackOption = null }
+            )
+        }
+
+        if (deletingSession != null) {
+            AlertDialog(
+                onDismissRequest = { deletingSession = null },
+                title = { Text(text = "Hapus Track") },
+                text = { Text(text = "Hapus track ini beserta seluruh foto dan titik koordinatnya? Tindakan ini tidak dapat dibatalkan.") },
+                confirmButton = {
+                    TextButton(
+                        onClick = {
+                            val target = deletingSession!!
+                            deletingSession = null
+                            scope.launch(Dispatchers.IO) {
+                                val tags = db.trackDao().getTagsForSession(target.id)
+                                tags.forEach { tag ->
+                                    runCatching { File(tag.photoPath).delete() }
+                                }
+                                runCatching { FileHelper.getTagsPhotosDir(context, target.name).deleteRecursively() }
+                                db.trackDao().deleteSessionById(target.id)
+                                withContext(Dispatchers.Main) {
+                                    Toast.makeText(context, "Track '${target.name}' dan semua fotonya berhasil dihapus", Toast.LENGTH_SHORT).show()
+                                }
+                            }
+                        }
+                    ) {
+                        Text(text = "Ya", color = MaterialTheme.colorScheme.error)
+                    }
+                },
+                dismissButton = {
+                    TextButton(onClick = { deletingSession = null }) {
+                        Text(text = "Batal")
+                    }
+                }
+            )
         }
 
         if (showNewTrackDialog) {
@@ -223,6 +293,67 @@ fun TrackListScreen(
     }
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun TrackOptionSheet(
+    session: TrackSessionEntity,
+    onOpenTrack: () -> Unit,
+    onExportTrack: () -> Unit,
+    onDeleteTrack: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = sheetState
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(24.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Text(
+                text = "Opsi Track: ${session.name.ifBlank { "Track" }}",
+                style = MaterialTheme.typography.titleLarge,
+                color = MaterialTheme.colorScheme.primary
+            )
+
+            Button(
+                onClick = onOpenTrack,
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(12.dp)
+            ) {
+                Text("Lanjutkan / Buka Track")
+            }
+
+            OutlinedButton(
+                onClick = onExportTrack,
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(12.dp)
+            ) {
+                Icon(imageVector = Icons.Default.Share, contentDescription = null)
+                Spacer(modifier = Modifier.width(8.dp))
+                Text("Ekspor Data (KML / GPX / CSV)")
+            }
+
+            Button(
+                onClick = onDeleteTrack,
+                colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error),
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(12.dp)
+            ) {
+                Icon(imageVector = Icons.Default.Delete, contentDescription = null)
+                Spacer(modifier = Modifier.width(8.dp))
+                Text("Hapus Track")
+            }
+
+            Spacer(modifier = Modifier.height(16.dp))
+        }
+    }
+}
+
 @Composable
 fun TrackItemCard(
     session: TrackSessionEntity,
@@ -230,6 +361,10 @@ fun TrackItemCard(
     onExport: () -> Unit,
     onDelete: () -> Unit
 ) {
+    val context = LocalContext.current
+    val db = remember { AppDatabase.get(context) }
+    val tagCount by db.trackDao().getTagCountFlow(session.id).collectAsState(initial = session.tagCount.toInt())
+
     val dateStr = remember(session.startTimeEpochMs) {
         SimpleDateFormat("dd MMM yyyy, HH:mm", Locale.getDefault()).format(Date(session.startTimeEpochMs))
     }
@@ -300,7 +435,7 @@ fun TrackItemCard(
                     style = MaterialTheme.typography.bodySmall
                 )
                 Text(
-                    text = "Foto Tag: ${session.tagCount}",
+                    text = "Foto Tag: $tagCount",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.secondary
                 )

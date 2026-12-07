@@ -34,9 +34,11 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.CameraAlt
+import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.FormatListBulleted
 import androidx.compose.material.icons.filled.PhotoLibrary
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -47,10 +49,12 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
+import com.geotagcamera.geotagginglocationonphoto.util.FileHelper
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -127,27 +131,25 @@ fun MapScreen(
 
     val trackSessions by db.trackDao().getAllSessionsFlow().collectAsState(initial = emptyList())
     val activeSessionId = trackingState.sessionId
-    var trackPoints by remember { mutableStateOf<List<TrackPointEntity>>(emptyList()) }
-    var tagEntities by remember { mutableStateOf<List<TagEntity>>(emptyList()) }
+
+    val trackPointsFlow = remember(activeSessionId) {
+        if (activeSessionId != null) db.trackDao().getPointsForSessionFlow(activeSessionId)
+        else kotlinx.coroutines.flow.flowOf(emptyList())
+    }
+    val trackPoints by trackPointsFlow.collectAsState(initial = emptyList())
+
+    val tagEntitiesFlow = remember(activeSessionId) {
+        if (activeSessionId != null) db.trackDao().getTagsForSessionFlow(activeSessionId)
+        else db.trackDao().getAllTagsFlow()
+    }
+    val tagEntities by tagEntitiesFlow.collectAsState(initial = emptyList())
     val latestTagEntities = rememberUpdatedState(tagEntities)
 
-    LaunchedEffect(activeSessionId) {
-        if (activeSessionId != null) {
-            launch {
-                db.trackDao().getPointsForSessionFlow(activeSessionId).collect { points ->
-                    trackPoints = points
-                }
-            }
-            launch {
-                db.trackDao().getTagsForSessionFlow(activeSessionId).collect { tags ->
-                    tagEntities = tags
-                }
-            }
-        } else {
-            trackPoints = emptyList()
-            tagEntities = emptyList()
-        }
+    val activeTagCountFlow = remember(activeSessionId) {
+        if (activeSessionId != null) db.trackDao().getTagCountFlow(activeSessionId)
+        else kotlinx.coroutines.flow.flowOf(0)
     }
+    val activeTagCount by activeTagCountFlow.collectAsState(initial = trackingState.tagCount.toInt())
 
     var showTagCamera by remember { mutableStateOf(false) }
     var showForm by remember { mutableStateOf(false) }
@@ -190,6 +192,30 @@ fun MapScreen(
     }
 
     var mapLibreMap by remember { mutableStateOf<MapLibreMap?>(null) }
+
+    LaunchedEffect(mapLibreMap, tagEntities, trackPoints) {
+        val map = mapLibreMap ?: return@LaunchedEffect
+        map.clear()
+
+        if (trackPoints.size >= 2) {
+            val latLngs = trackPoints.map { LatLng(it.latitude, it.longitude) }
+            map.addPolyline(
+                PolylineOptions()
+                    .addAll(latLngs)
+                    .color(Color.RED)
+                    .width(5f)
+            )
+        }
+
+        tagEntities.forEach { tag ->
+            map.addMarker(
+                MarkerOptions()
+                    .position(LatLng(tag.latitude, tag.longitude))
+                    .title(tag.namaTiang ?: "Tag Foto")
+                    .snippet(tag.id.toString())
+            )
+        }
+    }
 
     Box(modifier = modifier.fillMaxSize()) {
         AndroidView(
@@ -274,6 +300,20 @@ fun MapScreen(
                     tint = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
+            if (activeSessionId != null) {
+                IconButton(
+                    onClick = { showExportMenuDialog = true },
+                    modifier = Modifier
+                        .background(MaterialTheme.colorScheme.surfaceVariant, CircleShape)
+                        .padding(8.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Share,
+                        contentDescription = "Ekspor Track",
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
         }
 
         Column(
@@ -321,7 +361,7 @@ fun MapScreen(
                             horizontalArrangement = Arrangement.SpaceBetween
                         ) {
                             Text(text = "Points: ${trackingState.pointCount}")
-                            Text(text = "Foto Tag: ${trackingState.tagCount}")
+                            Text(text = "Foto Tag: $activeTagCount")
                         }
                     }
                 }
@@ -341,8 +381,16 @@ fun MapScreen(
                 if (!trackingState.isRecording) {
                     Button(
                         onClick = {
-                            trackNameInput = ""
-                            showStartTrackingDialog = true
+                            if (activeSessionId != null) {
+                                val intent = Intent(context, TrackingService::class.java).apply {
+                                    action = TrackingService.ACTION_START_TRACKING
+                                    putExtra(TrackingService.EXTRA_SESSION_ID, activeSessionId)
+                                }
+                                context.startService(intent)
+                            } else {
+                                trackNameInput = ""
+                                showStartTrackingDialog = true
+                            }
                         },
                         colors = ButtonDefaults.buttonColors(
                             containerColor = MaterialTheme.colorScheme.primary
@@ -351,7 +399,7 @@ fun MapScreen(
                     ) {
                         Icon(imageVector = Icons.Default.PlayArrow, contentDescription = null)
                         Spacer(modifier = Modifier.width(4.dp))
-                        Text(text = "Mulai Track")
+                        Text(text = if (activeSessionId != null) "Lanjut Track" else "Mulai Track")
                     }
                 } else {
                     Button(
@@ -508,7 +556,7 @@ fun MapScreen(
         if (showExportMenuDialog) {
             AlertDialog(
                 onDismissRequest = { showExportMenuDialog = false },
-                title = { Text(text = "Pilih Format Ekspor") },
+                title = { Text(text = "Ekspor Data Track (${trackingState.sessionName})") },
                 text = {
                     Column(
                         modifier = Modifier.fillMaxWidth(),
@@ -520,31 +568,21 @@ fun MapScreen(
                                 scope.launch(Dispatchers.IO) {
                                     val sid = pendingSessionId ?: activeSessionId
                                     if (sid != null) {
-                                        val file = ExportService.exportFormat(context, sid, "kml")
+                                        val file = ExportService.exportToKML(sid, context)
                                         withContext(Dispatchers.Main) {
                                             if (file != null) {
-                                                Toast.makeText(
-                                                    context,
-                                                    "KML berhasil diekspor ke folder Exports!",
-                                                    Toast.LENGTH_SHORT
-                                                ).show()
-                                                ExportService.shareFile(
-                                                    context,
-                                                    file,
-                                                    "application/vnd.google-earth.kml+xml"
-                                                )
+                                                Toast.makeText(context, "File berhasil disimpan di ${file.absolutePath}", Toast.LENGTH_LONG).show()
+                                                ExportService.shareFile(context, file, "application/vnd.google-earth.kml+xml")
+                                            } else {
+                                                Toast.makeText(context, "Gagal mengekspor KML", Toast.LENGTH_SHORT).show()
                                             }
                                         }
                                     }
-                                    val intent = Intent(context, TrackingService::class.java).apply {
-                                        action = TrackingService.ACTION_STOP_TRACKING
-                                    }
-                                    context.startService(intent)
                                 }
                             },
                             modifier = Modifier.fillMaxWidth()
                         ) {
-                            Text(text = "Ekspor KML")
+                            Text(text = "Ekspor ke KML")
                         }
 
                         Button(
@@ -553,31 +591,21 @@ fun MapScreen(
                                 scope.launch(Dispatchers.IO) {
                                     val sid = pendingSessionId ?: activeSessionId
                                     if (sid != null) {
-                                        val file = ExportService.exportFormat(context, sid, "gpx")
+                                        val file = ExportService.exportToGPX(sid, context)
                                         withContext(Dispatchers.Main) {
                                             if (file != null) {
-                                                Toast.makeText(
-                                                    context,
-                                                    "GPX berhasil diekspor ke folder Exports!",
-                                                    Toast.LENGTH_SHORT
-                                                ).show()
-                                                ExportService.shareFile(
-                                                    context,
-                                                    file,
-                                                    "application/gpx+xml"
-                                                )
+                                                Toast.makeText(context, "File berhasil disimpan di ${file.absolutePath}", Toast.LENGTH_LONG).show()
+                                                ExportService.shareFile(context, file, "application/gpx+xml")
+                                            } else {
+                                                Toast.makeText(context, "Gagal mengekspor GPX", Toast.LENGTH_SHORT).show()
                                             }
                                         }
                                     }
-                                    val intent = Intent(context, TrackingService::class.java).apply {
-                                        action = TrackingService.ACTION_STOP_TRACKING
-                                    }
-                                    context.startService(intent)
                                 }
                             },
                             modifier = Modifier.fillMaxWidth()
                         ) {
-                            Text(text = "Ekspor GPX")
+                            Text(text = "Ekspor ke GPX")
                         }
 
                         Button(
@@ -586,42 +614,28 @@ fun MapScreen(
                                 scope.launch(Dispatchers.IO) {
                                     val sid = pendingSessionId ?: activeSessionId
                                     if (sid != null) {
-                                        val file = ExportService.exportFormat(context, sid, "csv")
+                                        val file = ExportService.exportToCSV(sid, context)
                                         withContext(Dispatchers.Main) {
                                             if (file != null) {
-                                                Toast.makeText(
-                                                    context,
-                                                    "CSV berhasil diekspor ke folder Exports!",
-                                                    Toast.LENGTH_SHORT
-                                                ).show()
+                                                Toast.makeText(context, "File berhasil disimpan di ${file.absolutePath}", Toast.LENGTH_LONG).show()
                                                 ExportService.shareFile(context, file, "text/csv")
+                                            } else {
+                                                Toast.makeText(context, "Gagal mengekspor CSV", Toast.LENGTH_SHORT).show()
                                             }
                                         }
                                     }
-                                    val intent = Intent(context, TrackingService::class.java).apply {
-                                        action = TrackingService.ACTION_STOP_TRACKING
-                                    }
-                                    context.startService(intent)
                                 }
                             },
                             modifier = Modifier.fillMaxWidth()
                         ) {
-                            Text(text = "Ekspor CSV")
+                            Text(text = "Ekspor ke CSV")
                         }
                     }
                 },
                 confirmButton = {},
                 dismissButton = {
-                    TextButton(
-                        onClick = {
-                            showExportMenuDialog = false
-                            val intent = Intent(context, TrackingService::class.java).apply {
-                                action = TrackingService.ACTION_STOP_TRACKING
-                            }
-                            context.startService(intent)
-                        }
-                    ) {
-                        Text(text = "Lewati / Berhenti")
+                    TextButton(onClick = { showExportMenuDialog = false }) {
+                        Text(text = "Tutup")
                     }
                 }
             )
@@ -698,6 +712,25 @@ fun MapScreen(
                         showTrackSelectorSheet = false
                     }
                 },
+                onExportSession = { sessionId ->
+                    showTrackSelectorSheet = false
+                    pendingSessionId = sessionId
+                    showExportMenuDialog = true
+                },
+                onDeleteSession = { session ->
+                    showTrackSelectorSheet = false
+                    scope.launch(Dispatchers.IO) {
+                        val tags = db.trackDao().getTagsForSession(session.id)
+                        tags.forEach { tag ->
+                            runCatching { File(tag.photoPath).delete() }
+                        }
+                        runCatching { FileHelper.getTagsPhotosDir(context, session.name).deleteRecursively() }
+                        db.trackDao().deleteSessionById(session.id)
+                        withContext(Dispatchers.Main) {
+                            Toast.makeText(context, "Track '${session.name}' dan semua fotonya berhasil dihapus", Toast.LENGTH_SHORT).show()
+                        }
+                    }
+                },
                 onCreateTrack = {
                     if (trackingState.isRecording) {
                         Toast.makeText(
@@ -737,9 +770,12 @@ private fun TrackSelectorBottomSheet(
     activeSessionId: Long?,
     onDismiss: () -> Unit,
     onSelectSession: (Long) -> Unit,
+    onExportSession: (Long) -> Unit,
+    onDeleteSession: (TrackSessionEntity) -> Unit,
     onCreateTrack: () -> Unit
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    var selectedOptionSession by remember { mutableStateOf<TrackSessionEntity?>(null) }
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -778,47 +814,87 @@ private fun TrackSelectorBottomSheet(
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     items(sessions, key = { it.id }) { session ->
-                        Card(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clickable { onSelectSession(session.id) },
-                            colors = CardDefaults.cardColors(
-                                containerColor = if (session.id == activeSessionId) {
-                                    MaterialTheme.colorScheme.secondaryContainer
-                                } else {
-                                    MaterialTheme.colorScheme.surface
-                                }
-                            )
-                        ) {
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(16.dp),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text(
-                                        text = session.name.ifBlank { "Track Tanpa Nama" },
-                                        style = MaterialTheme.typography.titleMedium
-                                    )
-                                    Text(
-                                        text = "${session.pointCount} titik | ${session.tagCount} tag",
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                                    )
-                                }
-                                if (session.id == activeSessionId) {
-                                    Text(
-                                        text = "Aktif",
-                                        style = MaterialTheme.typography.labelMedium,
-                                        color = MaterialTheme.colorScheme.primary
-                                    )
-                                }
-                            }
-                        }
+                        TrackItemInfoRow(
+                            session = session,
+                            isActive = session.id == activeSessionId,
+                            onClick = { selectedOptionSession = session }
+                        )
                     }
                 }
+            }
+        }
+    }
+
+    if (selectedOptionSession != null) {
+        TrackOptionSheet(
+            session = selectedOptionSession!!,
+            onOpenTrack = {
+                val sid = selectedOptionSession!!.id
+                selectedOptionSession = null
+                onSelectSession(sid)
+                onDismiss()
+            },
+            onExportTrack = {
+                val sid = selectedOptionSession!!.id
+                selectedOptionSession = null
+                onExportSession(sid)
+            },
+            onDeleteTrack = {
+                val target = selectedOptionSession!!
+                selectedOptionSession = null
+                onDeleteSession(target)
+            },
+            onDismiss = { selectedOptionSession = null }
+        )
+    }
+}
+
+@Composable
+private fun TrackItemInfoRow(
+    session: TrackSessionEntity,
+    isActive: Boolean,
+    onClick: () -> Unit
+) {
+    val context = LocalContext.current
+    val db = remember { AppDatabase.get(context) }
+    val tagCount by db.trackDao().getTagCountFlow(session.id).collectAsState(initial = session.tagCount.toInt())
+
+    Card(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onClick),
+        colors = CardDefaults.cardColors(
+            containerColor = if (isActive) {
+                MaterialTheme.colorScheme.secondaryContainer
+            } else {
+                MaterialTheme.colorScheme.surface
+            }
+        )
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(16.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = session.name.ifBlank { "Track Tanpa Nama" },
+                    style = MaterialTheme.typography.titleMedium
+                )
+                Text(
+                    text = "${session.pointCount} titik | $tagCount tag",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+            if (isActive) {
+                Text(
+                    text = "Aktif",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.primary
+                )
             }
         }
     }

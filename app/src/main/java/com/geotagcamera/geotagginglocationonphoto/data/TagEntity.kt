@@ -1,15 +1,24 @@
 package com.geotagcamera.geotagginglocationonphoto.data
 
 import androidx.room.Entity
+import androidx.room.ForeignKey
 import androidx.room.Index
 import androidx.room.PrimaryKey
 
 /**
  * Entity representing a Tagged Photo taken at a specific GPS location.
- * Optionally linked to an active TrackSession via [sessionId].
+ * Linked to an active TrackSession via [sessionId] with CASCADE delete.
  */
 @Entity(
     tableName = "tags",
+    foreignKeys = [
+        ForeignKey(
+            entity = TrackSessionEntity::class,
+            parentColumns = ["id"],
+            childColumns = ["sessionId"],
+            onDelete = ForeignKey.CASCADE
+        )
+    ],
     indices = [Index("sessionId")]
 )
 data class TagEntity(

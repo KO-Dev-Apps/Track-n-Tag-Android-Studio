@@ -27,6 +27,10 @@ object ExportService {
         val csvFile: File? = null
     )
 
+    suspend fun exportToKML(sessionId: Long, context: Context): File? = exportFormat(context, sessionId, "kml")
+    suspend fun exportToGPX(sessionId: Long, context: Context): File? = exportFormat(context, sessionId, "gpx")
+    suspend fun exportToCSV(sessionId: Long, context: Context): File? = exportFormat(context, sessionId, "csv")
+
     suspend fun exportFormat(context: Context, sessionId: Long, format: String): File? = withContext(Dispatchers.IO) {
         val db = AppDatabase.get(context)
         val session = db.trackDao().getSessionById(sessionId) ?: return@withContext null
@@ -110,9 +114,11 @@ object ExportService {
 
             // Tags (Placemarks)
             tags.forEachIndexed { index, tag ->
+                val tagTitle = tag.namaTiang ?: "Tag #${index + 1}"
+                val tagDesc = "Nama Tiang: ${tag.namaTiang ?: "-"}\nJenis: ${tag.jenisTiang ?: "-"}\nSegmen: ${tag.segmenTiang ?: "-"}\nKeterangan: ${tag.keterangan ?: "-"}\nPhoto: ${tag.photoPath}"
                 writer.write("  <Placemark id=\"tag_${tag.id}\">" + newLine)
-                writer.write("   <name>Tag #${index + 1}</name>" + newLine)
-                writer.write("   <description><![CDATA[Note: ${tag.note ?: "-"}<br>Photo: ${tag.photoPath}]]></description>" + newLine)
+                writer.write("   <name>${escapeXml(tagTitle)}</name>" + newLine)
+                writer.write("   <description><![CDATA[$tagDesc]]></description>" + newLine)
                 writer.write("   <Point>" + newLine)
                 writer.write("    <coordinates>${tag.longitude},${tag.latitude},${tag.altitudeMeters ?: 0.0}</coordinates>" + newLine)
                 writer.write("   </Point>" + newLine)
@@ -155,11 +161,13 @@ object ExportService {
 
             // Waypoints from Tags
             tags.forEachIndexed { index, tag ->
+                val tagTitle = tag.namaTiang ?: "Tag #${index + 1}"
+                val tagDesc = "Nama Tiang: ${tag.namaTiang ?: "-"}\nJenis: ${tag.jenisTiang ?: "-"}\nSegmen: ${tag.segmenTiang ?: "-"}\nKeterangan: ${tag.keterangan ?: "-"}"
                 writer.write(" <wpt lat=\"${tag.latitude}\" lon=\"${tag.longitude}\">" + newLine)
                 writer.write("  <ele>${tag.altitudeMeters ?: 0.0}</ele>" + newLine)
                 writer.write("  <time>${dfGpx.format(Date(tag.timestampEpochMs))}</time>" + newLine)
-                writer.write("  <name>Tag #${index + 1}</name>" + newLine)
-                writer.write("  <desc>${escapeXml(tag.note ?: tag.photoPath)}</desc>" + newLine)
+                writer.write("  <name>${escapeXml(tagTitle)}</name>" + newLine)
+                writer.write("  <desc>${escapeXml(tagDesc)}</desc>" + newLine)
                 writer.write(" </wpt>" + newLine)
             }
 
@@ -190,14 +198,18 @@ object ExportService {
         }
 
         file.bufferedWriter().use { writer ->
-            writer.write("Type,Timestamp,Latitude,Longitude,Altitude(m),Accuracy(m),Speed(m/s),Bearing(deg),Note_Or_Path" + newLine)
+            writer.write("Type,Timestamp,Latitude,Longitude,Altitude(m),Accuracy(m),Nama_Tiang,Jenis_Tiang,Segmen_Tiang,Keterangan,Note_Or_Path" + newLine)
 
             tags.forEach { tag ->
                 val timeStr = dfCsv.format(Date(tag.timestampEpochMs))
                 val altStr = tag.altitudeMeters?.toString() ?: ""
                 val accStr = tag.accuracyMeters?.toString() ?: ""
+                val nama = (tag.namaTiang ?: "").replace(",", ";")
+                val jenis = (tag.jenisTiang ?: "").replace(",", ";")
+                val segmen = (tag.segmenTiang ?: "").replace(",", ";")
+                val ket = (tag.keterangan ?: "").replace(",", ";")
                 val noteStr = (tag.note ?: tag.photoPath).replace(",", ";")
-                writer.write("TAG,$timeStr,${tag.latitude},${tag.longitude},$altStr,$accStr,,,$noteStr$newLine")
+                writer.write("TAG,$timeStr,${tag.latitude},${tag.longitude},$altStr,$accStr,$nama,$jenis,$segmen,$ket,$noteStr$newLine")
             }
 
             points.forEach { pt ->
@@ -206,7 +218,7 @@ object ExportService {
                 val accStr = pt.accuracyMeters?.toString() ?: ""
                 val speedStr = pt.speedMps?.toString() ?: ""
                 val bearingStr = pt.bearingDegrees?.toString() ?: ""
-                writer.write("TRACK,$timeStr,${pt.latitude},${pt.longitude},$altStr,$accStr,$speedStr,$bearingStr,$newLine")
+                writer.write("TRACK,$timeStr,${pt.latitude},${pt.longitude},$altStr,$accStr,,,,,$speedStr,$bearingStr,$newLine")
             }
         }
     }

@@ -324,8 +324,6 @@ private fun SettingsContent(
             NavRow(Icons.Outlined.VerifiedUser, "Verify a photo", "Check any image's proof, even one you didn't take", onOpenVerify)
             HorizontalDivider(Modifier.padding(start = 56.dp))
             NavRow(Icons.Outlined.Info, "About & legal", "Privacy, terms, licences, delete app data", onOpenAboutLegal)
-            HorizontalDivider(Modifier.padding(start = 56.dp))
-            NavRow(Icons.Outlined.BugReport, "Report a problem", "Email the developer, with device details if you like", onOpenReport)
             if (com.geotagcamera.geotagginglocationonphoto.analytics.Analytics.isAvailable) {
                 var showConsent by remember { mutableStateOf(false) }
                 val consent by com.geotagcamera.geotagginglocationonphoto.analytics.Analytics.consent.collectAsState()
@@ -339,13 +337,7 @@ private fun SettingsContent(
                     }
                 ) { showConsent = true }
                 if (showConsent) com.geotagcamera.geotagginglocationonphoto.ui.consent.AnalyticsConsentDialog(onDone = { showConsent = false })
-            }
-            if (BuildConfig.DONATE_URL.isNotEmpty()) {
-                val uriHandler = LocalUriHandler.current
-                HorizontalDivider(Modifier.padding(start = 56.dp))
-                NavRow(Icons.Outlined.LocalCafe, "Buy me a coffee", "Free, no ads, no tracking. Support keeps it that way", {
-                    runCatching { uriHandler.openUri(BuildConfig.DONATE_URL) }
-                })
+
             }
         }
     }

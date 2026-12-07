@@ -77,10 +77,8 @@ private object Routes {
     const val ABOUT_LEGAL = "aboutLegal"
     const val OFFLINE_MAPS = "offlineMaps"
     const val LEGAL_DOC = "legal/{doc}"
-    const val REPORT = "report?crash={crash}"
 
     fun legal(doc: com.geotagcamera.geotagginglocationonphoto.ui.legal.LegalDoc) = "legal/${doc.name}"
-    fun report(crash: Boolean = false) = "report?crash=$crash"
 
     fun photoDetail(photoId: Long) = "photoDetail/$photoId"
     fun verify(uri: String? = null) = if (uri != null) "verify?uri=$uri" else "verify"
@@ -119,27 +117,6 @@ fun GeoTagCameraApp(shareUri: String? = null, onShareConsumed: () -> Unit = {}) 
         com.geotagcamera.geotagginglocationonphoto.util.AppErrors.events.collect { message ->
             android.widget.Toast.makeText(appContext, message, android.widget.Toast.LENGTH_LONG).show()
         }
-    }
-    var crashOffer by androidx.compose.runtime.saveable.rememberSaveable { androidx.compose.runtime.mutableStateOf(false) }
-    androidx.compose.runtime.LaunchedEffect(currentRoute == Tab.Capture.route) {
-        if (currentRoute == Tab.Capture.route && com.geotagcamera.geotagginglocationonphoto.support.CrashCatcher.pending(appContext) != null) crashOffer = true
-    }
-    if (crashOffer) {
-        androidx.compose.material3.AlertDialog(
-            onDismissRequest = {},
-            title = { androidx.compose.material3.Text("GeoTag Camera closed or froze unexpectedly") },
-            text = { androidx.compose.material3.Text("Send the crash details to the developer? You'll see the email before anything is sent. Your photos and locations are not included.") },
-            confirmButton = {
-                androidx.compose.material3.TextButton(onClick = { crashOffer = false; navController.navigate(Routes.report(crash = true)) }) {
-                    androidx.compose.material3.Text("Write report")
-                }
-            },
-            dismissButton = {
-                androidx.compose.material3.TextButton(onClick = { crashOffer = false; com.geotagcamera.geotagginglocationonphoto.support.CrashCatcher.clear(appContext) }) {
-                    androidx.compose.material3.Text("No, delete it")
-                }
-            }
-        )
     }
 
     // A shared "verify this photo" image is held here (not threaded through the
@@ -253,7 +230,6 @@ fun GeoTagCameraApp(shareUri: String? = null, onShareConsumed: () -> Unit = {}) 
                     onOpenVerify = { navController.navigate(Routes.verify()) },
                     onOpenAboutLegal = { navController.navigate(Routes.ABOUT_LEGAL) },
                     onOpenOfflineMaps = { navController.navigate(Routes.OFFLINE_MAPS) },
-                    onOpenReport = { navController.navigate(Routes.report()) }
                 )
             }
             composable(
@@ -289,22 +265,12 @@ fun GeoTagCameraApp(shareUri: String? = null, onShareConsumed: () -> Unit = {}) 
                 AboutLegalScreen(
                     onBack = { navController.popBackStack() },
                     onOpenDoc = { navController.navigate(Routes.legal(it)) },
-                    onReport = { navController.navigate(Routes.report()) }
                 )
             }
             composable(Routes.LEGAL_DOC) { entry ->
                 val doc = com.geotagcamera.geotagginglocationonphoto.ui.legal.LegalDoc.fromName(entry.arguments?.getString("doc"))
                     ?: com.geotagcamera.geotagginglocationonphoto.ui.legal.LegalDoc.PRIVACY
                 com.geotagcamera.geotagginglocationonphoto.ui.legal.LegalDocScreen(doc, onBack = { navController.popBackStack() })
-            }
-            composable(
-                route = Routes.REPORT,
-                arguments = listOf(androidx.navigation.navArgument("crash") { type = androidx.navigation.NavType.BoolType; defaultValue = false })
-            ) { entry ->
-                com.geotagcamera.geotagginglocationonphoto.support.ReportProblemScreen(
-                    onBack = { navController.popBackStack() },
-                    fromCrash = entry.arguments?.getBoolean("crash") == true
-                )
             }
             composable(Routes.OFFLINE_MAPS) {
                 com.geotagcamera.geotagginglocationonphoto.ui.maps.OfflineMapsScreen(onBack = { navController.popBackStack() })

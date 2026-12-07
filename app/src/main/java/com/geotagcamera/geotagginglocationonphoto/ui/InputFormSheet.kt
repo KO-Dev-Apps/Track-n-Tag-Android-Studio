@@ -1,6 +1,7 @@
 package com.geotagcamera.geotagginglocationonphoto.ui
 
 import android.graphics.BitmapFactory
+import android.widget.Toast
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -14,27 +15,35 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.SheetState
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import com.geotagcamera.geotagginglocationonphoto.data.TagEntity
+import com.geotagcamera.geotagginglocationonphoto.location.LocationProvider
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.io.File
 import java.util.Locale
 
@@ -48,6 +57,8 @@ fun InputFormSheet(
     onDismiss: () -> Unit,
     onSave: (TagEntity) -> Unit
 ) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val photoFile = remember { File(photoPath) }
 
@@ -56,6 +67,13 @@ fun InputFormSheet(
     var segmenTiang by remember { mutableStateOf("") }
     var keterangan by remember { mutableStateOf("") }
     var note by remember { mutableStateOf("") }
+
+    var isLoading by remember { mutableStateOf(false) }
+    var loadingMessage by remember { mutableStateOf("") }
+
+    var showAccuracyWarning by remember { mutableStateOf(false) }
+    var currentAccuracy by remember { mutableStateOf(0f) }
+    var pendingTagEntity by remember { mutableStateOf<TagEntity?>(null) }
 
     val bitmap = remember(photoFile) {
         runCatching { BitmapFactory.decodeFile(photoFile.absolutePath) }.getOrNull()
@@ -163,29 +181,95 @@ fun InputFormSheet(
 
             Button(
                 onClick = {
-                    val tag = TagEntity(
-                        sessionId = sessionId,
-                        photoPath = photoPath,
-                        latitude = lat,
-                        longitude = lng,
-                        timestampEpochMs = System.currentTimeMillis(),
-                        note = note.ifBlank { null },
-                        namaTiang = namaTiang.ifBlank { null },
-                        jenisTiang = jenisTiang.ifBlank { null },
-                        segmenTiang = segmenTiang.ifBlank { null },
-                        keterangan = keterangan.ifBlank { null }
-                    )
-                    onSave(tag)
+                    isLoading = true
+                    loadingMessage = "Mencari sinyal GPS..."
+                    scope.launch(Dispatchers.IO) {
+                        val locationProvider = LocationProvider(context)
+                        val freshFix = locationProvider.getFreshFix(5000L)
+                        withContext(Dispatchers.Main) {
+                            isLoading = false
+                            if (freshFix != null) {
+                                val acc = freshFix.accuracyMeters ?: Float.MAX_VALUE
+                                val tag = TagEntity(
+                                    sessionId = sessionId,
+                                    photoPath = photoPath,
+                                    latitude = freshFix.latitude,
+                                    longitude = freshFix.longitude,
+                                    altitudeMeters = freshFix.altitudeMeters,
+                                    accuracyMeters = freshFix.accuracyMeters,
+                                    timestampEpochMs = System.currentTimeMillis(),
+                                    note = note.ifBlank { null },
+                                    namaTiang = namaTiang.ifBlank { null },
+                                    jenisTiang = jenisTiang.ifBlank { null },
+                                    segmenTiang = segmenTiang.ifBlank { null },
+                                    keterangan = keterangan.ifBlank { null }
+                                )
+                                if (acc > 20f) {
+                                    currentAccuracy = acc
+                                    pendingTagEntity = tag
+                                    showAccuracyWarning = true
+                                } else {
+                                    onSave(tag)
+                                }
+                            } else {
+                                Toast.makeText(
+                                    context,
+                                    "Gagal mendapatkan sinyal GPS. Coba di tempat terbuka.",
+                                    Toast.LENGTH_LONG
+                                ).show()
+                            }
+                        }
+                    }
                 },
+                enabled = !isLoading,
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(50.dp),
                 shape = RoundedCornerShape(12.dp)
             ) {
-                Text(text = "Simpan Tag")
+                if (isLoading) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(24.dp),
+                        color = MaterialTheme.colorScheme.onPrimary
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text(text = loadingMessage)
+                } else {
+                    Text(text = "Simpan Tag")
+                }
             }
 
             Spacer(modifier = Modifier.height(16.dp))
         }
+    }
+
+    if (showAccuracyWarning && pendingTagEntity != null) {
+        AlertDialog(
+            onDismissRequest = { showAccuracyWarning = false },
+            title = { Text(text = "Peringatan Akurasi GPS") },
+            text = { Text(text = "Akurasi GPS rendah (${currentAccuracy.toInt()}m). Apakah Anda yakin ingin menyimpan?") },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        val tag = pendingTagEntity!!
+                        showAccuracyWarning = false
+                        pendingTagEntity = null
+                        onSave(tag)
+                    }
+                ) {
+                    Text(text = "Ya, Tetap Simpan")
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = {
+                        showAccuracyWarning = false
+                        pendingTagEntity = null
+                    }
+                ) {
+                    Text(text = "Batal")
+                }
+            }
+        )
     }
 }

@@ -133,7 +133,11 @@ class TrackingService : Service() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         when (intent?.action) {
-            ACTION_START_TRACKING -> startTrackingSession(intent.getStringExtra(EXTRA_SESSION_NAME))
+            ACTION_START_TRACKING -> {
+                val sid = intent.getLongExtra(EXTRA_SESSION_ID, -1L).takeIf { it != -1L }
+                val name = intent.getStringExtra(EXTRA_SESSION_NAME)
+                startTrackingSession(customName = name, existingSessionId = sid)
+            }
             ACTION_STOP_TRACKING -> stopTrackingSession()
             ACTION_SET_ACTIVE_SESSION -> {
                 val sid = intent.getLongExtra(EXTRA_SESSION_ID, -1L)
@@ -171,33 +175,63 @@ class TrackingService : Service() {
         }
     }
 
-    fun startTrackingSession(customName: String? = null) {
+    fun startTrackingSession(customName: String? = null, existingSessionId: Long? = null) {
         if (_trackingState.value.isRecording) return
 
         serviceScope.launch {
-            val dateStr = SimpleDateFormat("yyyyMMdd_HHmm", Locale.US).format(System.currentTimeMillis())
-            val sessionName = if (!customName.isNullOrBlank()) customName else "Track_$dateStr"
+            val targetId: Long
+            val sessionName: String
 
-            resetTrackingData(sessionName)
+            val sidToUse = existingSessionId ?: currentSessionId
+            if (sidToUse != null) {
+                val existing = db.trackDao().getSessionById(sidToUse)
+                if (existing != null) {
+                    targetId = existing.id
+                    sessionName = existing.name
+                    totalDistance = existing.totalDistanceMeters
+                    pointCount = existing.pointCount
+                    tagCount = existing.tagCount
+                    db.trackDao().updateSession(existing.copy(isRecording = true))
+                } else {
+                    val dateStr = SimpleDateFormat("yyyyMMdd_HHmm", Locale.US).format(System.currentTimeMillis())
+                    sessionName = if (!customName.isNullOrBlank()) customName else "Track_$dateStr"
+                    resetTrackingData(sessionName)
+                    val sessionEntity = TrackSessionEntity(
+                        name = sessionName,
+                        startTimeEpochMs = System.currentTimeMillis(),
+                        isRecording = true
+                    )
+                    targetId = db.trackDao().insertSession(sessionEntity)
+                }
+            } else {
+                val dateStr = SimpleDateFormat("yyyyMMdd_HHmm", Locale.US).format(System.currentTimeMillis())
+                sessionName = if (!customName.isNullOrBlank()) customName else "Track_$dateStr"
+                resetTrackingData(sessionName)
+                val sessionEntity = TrackSessionEntity(
+                    name = sessionName,
+                    startTimeEpochMs = System.currentTimeMillis(),
+                    isRecording = true
+                )
+                targetId = db.trackDao().insertSession(sessionEntity)
+            }
 
-            val sessionEntity = TrackSessionEntity(
-                name = sessionName,
-                startTimeEpochMs = startTimeMs,
-                isRecording = true
-            )
-            val newId = db.trackDao().insertSession(sessionEntity)
-            currentSessionId = newId
+            currentSessionId = targetId
+            currentSessionName = sessionName
 
             _trackingState.value = TrackingState(
                 isRecording = true,
-                sessionId = newId,
+                sessionId = targetId,
                 sessionName = sessionName,
-                durationMs = 0L
+                distanceMeters = totalDistance,
+                durationMs = 0L,
+                pointCount = pointCount,
+                tagCount = tagCount,
+                lastFix = _trackingState.value.lastFix
             )
 
             acquireWakeLock()
             withContext(Dispatchers.Main) {
-                val notification = buildNotification("Recording started...")
+                val notification = buildNotification("Recording: $sessionName")
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                     startForeground(NOTIFICATION_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION)
                 } else {
@@ -206,6 +240,7 @@ class TrackingService : Service() {
             }
 
             startLocationUpdates()
+            AppLog.i(TAG, "Started/Resumed tracking session: $sessionName (ID: $targetId)")
         }
     }
 

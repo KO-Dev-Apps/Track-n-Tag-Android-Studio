@@ -6,9 +6,11 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Map
 import androidx.compose.material.icons.filled.PhotoCamera
 import androidx.compose.material.icons.filled.PhotoLibrary
 import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.outlined.Map
 import androidx.compose.material.icons.outlined.PhotoCamera
 import androidx.compose.material.icons.outlined.PhotoLibrary
 import androidx.compose.material.icons.outlined.Settings
@@ -34,32 +36,40 @@ import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import com.geotagcamera.geotagginglocationonphoto.ui.capture.CaptureScreen
 import com.geotagcamera.geotagginglocationonphoto.ui.detail.PhotoDetailScreen
 import com.geotagcamera.geotagginglocationonphoto.ui.gallery.GalleryScreen
 import com.geotagcamera.geotagginglocationonphoto.ui.launch.LaunchScreen
+import com.geotagcamera.geotagginglocationonphoto.ui.TrackListScreen
 import com.geotagcamera.geotagginglocationonphoto.ui.legal.AboutLegalScreen
 import com.geotagcamera.geotagginglocationonphoto.ui.onboarding.PermissionPrimerScreen
 import com.geotagcamera.geotagginglocationonphoto.ui.settings.SettingsScreen
 import com.geotagcamera.geotagginglocationonphoto.ui.theme.SystemBarIcons
 import com.geotagcamera.geotagginglocationonphoto.ui.verify.VerifyScreen
 
+import com.geotagcamera.geotagginglocationonphoto.ui.MapScreen
+
 /**
  * Route layout, per the plan at docs/progress.md (session 3, Phase 0):
- * launch (start) -> onboarding (first-run only) -> the 3-tab shell (bottom
+ * launch (start) -> onboarding (first-run only) -> the 4-tab shell (bottom
  * bar shown only for these) -> sibling top-level destinations for photo
  * detail, verify, and about/legal, none of which show the bottom bar.
  */
 private sealed class Tab(val route: String, val label: String, val icon: ImageVector, val selectedIcon: ImageVector) {
     data object Capture : Tab("capture", "Capture", Icons.Outlined.PhotoCamera, Icons.Filled.PhotoCamera)
+    data object Map : Tab("map", "Track & Tag", Icons.Outlined.Map, Icons.Filled.Map)
     data object Gallery : Tab("gallery", "Gallery", Icons.Outlined.PhotoLibrary, Icons.Filled.PhotoLibrary)
     data object Settings : Tab("settings", "Settings", Icons.Outlined.Settings, Icons.Filled.Settings)
 }
 
-private val tabs = listOf(Tab.Capture, Tab.Gallery, Tab.Settings)
+private val tabs = listOf(Tab.Capture, Tab.Map, Tab.Gallery, Tab.Settings)
 private val tabRoutes = tabs.map { it.route }.toSet()
 
 private object Routes {
+    const val TRACK_LIST = "trackList"
     const val LAUNCH = "launch"
     const val ONBOARDING = "onboarding"
     const val PHOTO_DETAIL = "photoDetail/{photoId}"
@@ -185,9 +195,17 @@ fun GeoTagCameraApp(shareUri: String? = null, onShareConsumed: () -> Unit = {}) 
 
         NavHost(
             navController = navController,
-            startDestination = Routes.LAUNCH,
+            startDestination = Routes.TRACK_LIST,
             modifier = contentModifier
         ) {
+            composable(Routes.TRACK_LIST) {
+                TrackListScreen(
+                    onClose = { navController.navigate(Tab.Map.route) },
+                    onSelectSession = { sessionId ->
+                        navController.navigate(Tab.Map.route)
+                    }
+                )
+            }
             composable(Routes.LAUNCH) {
                 LaunchScreen(
                     onNavigateToOnboarding = {
@@ -216,6 +234,9 @@ fun GeoTagCameraApp(shareUri: String? = null, onShareConsumed: () -> Unit = {}) 
                     onOpenGallery = { goToTab(Tab.Gallery.route) },
                     onOpenSettings = { goToTab(Tab.Settings.route) }
                 )
+            }
+            composable(Tab.Map.route) {
+                MapScreen()
             }
             composable(Tab.Gallery.route) {
                 GalleryScreen(

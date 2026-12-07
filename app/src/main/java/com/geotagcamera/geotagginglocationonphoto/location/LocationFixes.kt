@@ -30,6 +30,7 @@ suspend fun Location.toLocationFix(context: Context): LocationFix = withContext(
         longitude = longitude,
         altitudeMeters = mslAltitudeMeters(context.applicationContext),
         accuracyMeters = if (hasAccuracy()) accuracy else null,
+        speedMps = if (hasSpeed()) speed else null,
         bearingDegrees = null,
         timestampEpochMs = time,
         elapsedRealtimeNanos = elapsedRealtimeNanos.takeIf { it > 0L },

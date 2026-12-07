@@ -20,21 +20,20 @@ import java.io.File
  * declared maxSdkVersion=28) and registers it via the legacy DATA column.
  */
 object MediaStoreImageSaver {
-    private const val RELATIVE_DIR = "GeoTagCamera"
 
-    fun save(context: Context, sourceFile: File, displayName: String): Uri? =
+    fun save(context: Context, sourceFile: File, displayName: String, subfolder: String = "GeoTagCamera"): Uri? =
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            saveScoped(context, sourceFile, displayName)
+            saveScoped(context, sourceFile, displayName, subfolder)
         } else {
-            saveLegacy(context, sourceFile, displayName)
+            saveLegacy(context, sourceFile, displayName, subfolder)
         }
 
-    private fun saveScoped(context: Context, sourceFile: File, displayName: String): Uri? {
+    private fun saveScoped(context: Context, sourceFile: File, displayName: String, subfolder: String): Uri? {
         val resolver = context.contentResolver
         val values = ContentValues().apply {
             put(MediaStore.Images.Media.DISPLAY_NAME, displayName)
             put(MediaStore.Images.Media.MIME_TYPE, "image/jpeg")
-            put(MediaStore.Images.Media.RELATIVE_PATH, "${Environment.DIRECTORY_PICTURES}/$RELATIVE_DIR")
+            put(MediaStore.Images.Media.RELATIVE_PATH, "${Environment.DIRECTORY_PICTURES}/$subfolder")
             put(MediaStore.Images.Media.IS_PENDING, 1)
         }
 
@@ -57,10 +56,10 @@ object MediaStoreImageSaver {
     }
 
     @Suppress("DEPRECATION")
-    private fun saveLegacy(context: Context, sourceFile: File, displayName: String): Uri? {
+    private fun saveLegacy(context: Context, sourceFile: File, displayName: String, subfolder: String): Uri? {
         val picturesDir = File(
             Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_PICTURES),
-            RELATIVE_DIR
+            subfolder
         )
         if (!picturesDir.exists() && !picturesDir.mkdirs()) return null
 

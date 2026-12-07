@@ -5,6 +5,7 @@ data class LocationFix(
     val longitude: Double,
     val altitudeMeters: Double?,
     val accuracyMeters: Float?,
+    val speedMps: Float? = null,
     val bearingDegrees: Float?,
     val timestampEpochMs: Long,
     /** Monotonic fix time (Location.elapsedRealtimeNanos); immune to wall-clock changes. */

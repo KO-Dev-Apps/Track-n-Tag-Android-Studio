@@ -5,6 +5,10 @@
     <uses-permission android:name="android.permission.CAMERA" />
     <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />
     <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />
+    <uses-permission android:name="android.permission.WAKE_LOCK" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_LOCATION" />
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <!-- Verify: read GPS EXIF of gallery photos unredacted (Android 10+), so signed locations can be checked. -->
     <uses-permission android:name="android.permission.ACCESS_MEDIA_LOCATION" />
     <!--
@@ -53,6 +57,13 @@
                 <data android:mimeType="image/*" />
             </intent-filter>
         </activity>
+
+        <service
+            android:name=".service.TrackingService"
+            android:enabled="true"
+            android:exported="false"
+            android:foregroundServiceType="location" />
+
         <!-- Shares exported CSV/KML/GeoJSON and PDF reports from cache/exports only. -->
         <provider
             android:name="androidx.core.content.FileProvider"

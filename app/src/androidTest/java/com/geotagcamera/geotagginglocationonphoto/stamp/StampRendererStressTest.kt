@@ -19,7 +19,10 @@ import org.junit.runner.RunWith
 @RunWith(AndroidJUnit4::class)
 class StampRendererStressTest {
     private val context = InstrumentationRegistry.getInstrumentation().targetContext
-    private val fix = LocationFix(22.5726, 88.3639, 11.4, 4.6f, 135f, 0L)
+    private val fix = LocationFix(
+        latitude = 22.5726, longitude = 88.3639, altitudeMeters = 11.4,
+        accuracyMeters = 4.6f, bearingDegrees = 135f, timestampEpochMs = 0L
+    )
     private val shortAddress = AddressParts("Kolkata, West Bengal", "BBD Bagh, Kolkata, 700001", "India", "IN", false)
     private val longAddress = AddressParts(
         "Llanfairpwllgwyngyllgogerychwyrndrobwllllantysiliogogogoch ".repeat(3),

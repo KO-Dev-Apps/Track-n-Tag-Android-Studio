@@ -651,7 +651,7 @@ class CaptureViewModel(application: Application) : AndroidViewModel(application)
 
         val filename = ReviewFilename.generate(geocode?.place, capturedAtEpochMs)
         val sizeBytes = file.length()
-        val uri = MediaStoreImageSaver.save(context, file, filename) ?: return null
+        val uri = MediaStoreImageSaver.save(context, file, filename, subfolder = "TrackAndTag/Photos/Capture") ?: return null
         val id = photoDao.insert(
             PhotoEntity(
                 filePath = uri.toString(),

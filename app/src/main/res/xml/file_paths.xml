@@ -2,4 +2,6 @@
 <!-- Only the exports folder in the app cache is shareable: CSV/KML/GeoJSON and PDF reports. -->
 <paths>
     <cache-path name="exports" path="exports/" />
+    <external-files-path name="trackandtag_exports" path="TrackAndTag/Exports" />
+    <external-files-path name="external_files" path="." />
 </paths>

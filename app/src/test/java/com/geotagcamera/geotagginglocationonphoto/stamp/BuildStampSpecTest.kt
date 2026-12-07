@@ -9,7 +9,10 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class BuildStampSpecTest {
-    private val fix = LocationFix(22.5726, 88.3639, 11.4, 4.6f, 135f, 0L)
+    private val fix = LocationFix(
+        latitude = 22.5726, longitude = 88.3639, altitudeMeters = 11.4,
+        accuracyMeters = 4.6f, bearingDegrees = 135f, timestampEpochMs = 0L
+    )
     private val address = AddressParts("Kolkata, West Bengal", "BBD Bagh, Kolkata, 700001", "India", "IN", fromCache = false)
     private val t = 1_790_000_000_000L
     private val plusCodeShape = Regex("^[23456789CFGHJMPQRVWX]{8}\\+[23456789CFGHJMPQRVWX]{2}$")

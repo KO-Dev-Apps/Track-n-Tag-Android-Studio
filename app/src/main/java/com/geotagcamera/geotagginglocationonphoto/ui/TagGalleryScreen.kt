@@ -1,0 +1,271 @@
+// TagGalleryScreen.kt
+package com.geotagcamera.geotagginglocationonphoto.ui
+
+import android.net.Uri
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TopAppBar
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.Dialog
+import coil.compose.AsyncImage
+import com.geotagcamera.geotagginglocationonphoto.data.AppDatabase
+import com.geotagcamera.geotagginglocationonphoto.data.TagEntity
+import java.io.File
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun TagGalleryScreen(
+    sessionId: Long? = null,
+    onClose: () -> Unit
+) {
+    val context = LocalContext.current
+    val db = remember { AppDatabase.get(context) }
+    val tagsFlow = remember(sessionId) {
+        if (sessionId != null) db.trackDao().getTagsForSessionFlow(sessionId)
+        else db.trackDao().getAllTagsFlow()
+    }
+    val tags by tagsFlow.collectAsState(initial = emptyList())
+    val sessions by db.trackDao().getAllSessionsFlow().collectAsState(initial = emptyList())
+
+    val sessionMap = remember(sessions) { sessions.associateBy { it.id } }
+    val groupedTags = remember(tags, sessionMap) {
+        tags.groupBy { tag ->
+            tag.sessionId?.let { sessionMap[it]?.name } ?: "Tanpa Sesi (Mandiri)"
+        }
+    }
+
+    var selectedTag by remember { mutableStateOf<TagEntity?>(null) }
+
+    Scaffold(
+        topBar = {
+            TopAppBar(
+                title = { Text(text = "Galeri Tag & Segmen Tiang") },
+                navigationIcon = {
+                    IconButton(onClick = onClose) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                            contentDescription = "Kembali"
+                        )
+                    }
+                }
+            )
+        }
+    ) { padding ->
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(padding)
+        ) {
+            if (tags.isEmpty()) {
+                Box(
+                    modifier = Modifier.fillMaxSize(),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = "Belum ada foto tag tersimpan untuk sesi ini.",
+                        style = MaterialTheme.typography.bodyLarge,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            } else {
+                LazyVerticalGrid(
+                    columns = GridCells.Fixed(3),
+                    modifier = Modifier.fillMaxSize(),
+                    contentPadding = PaddingValues(16.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    groupedTags.forEach { (sessionName, sessionTags) ->
+                        item(span = { androidx.compose.foundation.lazy.grid.GridItemSpan(3) }) {
+                            Text(
+                                text = "📁 $sessionName (${sessionTags.size} Foto)",
+                                style = MaterialTheme.typography.titleMedium,
+                                color = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.padding(vertical = 8.dp)
+                            )
+                        }
+
+                        items(sessionTags, key = { it.id }) { tag ->
+                            TagGridItem(tag = tag, onClick = { selectedTag = tag })
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    selectedTag?.let { tag ->
+        TagDetailDialog(tag = tag, onDismiss = { selectedTag = null })
+    }
+}
+
+@Composable
+fun TagGridItem(tag: TagEntity, onClick: () -> Unit) {
+    Card(
+        modifier = Modifier
+            .size(110.dp)
+            .clickable(onClick = onClick),
+        shape = RoundedCornerShape(8.dp),
+        elevation = CardDefaults.cardElevation(defaultElevation = 2.dp)
+    ) {
+        Box(modifier = Modifier.fillMaxSize()) {
+            AsyncImage(
+                model = photoImageModel(tag.photoPath),
+                contentDescription = tag.namaTiang ?: "Tag Photo",
+                modifier = Modifier.fillMaxSize(),
+                contentScale = ContentScale.Crop
+            )
+            if (!tag.namaTiang.isNullOrBlank()) {
+                Surface(
+                    color = MaterialTheme.colorScheme.primary.copy(alpha = 0.75f),
+                    modifier = Modifier
+                        .align(Alignment.BottomStart)
+                        .fillMaxWidth()
+                ) {
+                    Text(
+                        text = tag.namaTiang,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onPrimary,
+                        modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp),
+                        maxLines = 1
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun TagDetailDialog(tag: TagEntity, onDismiss: () -> Unit) {
+    val dateStr = remember(tag.timestampEpochMs) {
+        SimpleDateFormat("dd MMM yyyy, HH:mm:ss", Locale.getDefault())
+            .format(Date(tag.timestampEpochMs))
+    }
+    val imageModel = remember(tag.photoPath) { photoImageModel(tag.photoPath) }
+
+    Dialog(onDismissRequest = onDismiss) {
+        Card(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(8.dp),
+            shape = RoundedCornerShape(16.dp),
+            elevation = CardDefaults.cardElevation(defaultElevation = 8.dp)
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState())
+                    .padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = tag.namaTiang ?: "Detail Foto Tag",
+                        style = MaterialTheme.typography.titleMedium,
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                    IconButton(onClick = onDismiss) {
+                        Icon(imageVector = Icons.Default.Close, contentDescription = "Tutup")
+                    }
+                }
+
+                AsyncImage(
+                    model = imageModel,
+                    contentDescription = "Full Photo",
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(280.dp)
+                        .clip(RoundedCornerShape(12.dp)),
+                    contentScale = ContentScale.Crop
+                )
+
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Text(
+                        text = "Jenis Tiang: ${tag.jenisTiang ?: "-"}",
+                        style = MaterialTheme.typography.bodyMedium
+                    )
+                    Text(
+                        text = "Segmen: ${tag.segmenTiang ?: "-"}",
+                        style = MaterialTheme.typography.bodyMedium
+                    )
+                    Text(
+                        text = "Keterangan / Kabel: ${tag.keterangan ?: "-"}",
+                        style = MaterialTheme.typography.bodyMedium
+                    )
+                    Text(
+                        text = "Koordinat: ${
+                            String.format(
+                                Locale.US,
+                                "%.6f",
+                                tag.latitude
+                            )
+                        }, ${String.format(Locale.US, "%.6f", tag.longitude)}",
+                        style = MaterialTheme.typography.bodySmall
+                    )
+                    Text(
+                        text = "Waktu: $dateStr",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    if (!tag.note.isNullOrBlank()) {
+                        Text(
+                            text = "Catatan: ${tag.note}",
+                            style = MaterialTheme.typography.bodySmall
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+private fun photoImageModel(photoPath: String): Any {
+    val uri = Uri.parse(photoPath)
+    return if (uri.scheme == "content" || uri.scheme == "file") uri else File(photoPath)
+}

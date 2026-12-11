@@ -6,8 +6,10 @@ import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.ServiceConnection
+import android.graphics.Bitmap
 import android.graphics.Color
 import android.os.IBinder
+import android.util.Log
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -16,7 +18,9 @@ import com.geotagcamera.geotagginglocationonphoto.ui.permissions.hasLocationPerm
 import com.geotagcamera.geotagginglocationonphoto.export.ExportService
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.background
+import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.foundation.clickable
+import com.geotagcamera.geotagginglocationonphoto.ui.theme.GeoTagCameraTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -27,7 +31,9 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
@@ -36,6 +42,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.CameraAlt
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.FormatListBulleted
+import androidx.compose.material.icons.filled.MyLocation
 import androidx.compose.material.icons.filled.PhotoLibrary
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Share
@@ -45,8 +52,10 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
@@ -68,12 +77,15 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalInspectionMode
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import com.geotagcamera.geotagginglocationonphoto.data.AppDatabase
 import com.geotagcamera.geotagginglocationonphoto.data.TagEntity
 import com.geotagcamera.geotagginglocationonphoto.data.TrackPointEntity
 import com.geotagcamera.geotagginglocationonphoto.data.TrackSessionEntity
+import com.geotagcamera.geotagginglocationonphoto.location.LocationFix
+import com.geotagcamera.geotagginglocationonphoto.location.LocationProvider
 import com.geotagcamera.geotagginglocationonphoto.location.map.MapEngine
 import com.geotagcamera.geotagginglocationonphoto.service.TrackingService
 import kotlinx.coroutines.Dispatchers
@@ -81,6 +93,12 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.maplibre.android.annotations.MarkerOptions
 import org.maplibre.android.annotations.PolylineOptions
+import org.maplibre.android.style.layers.LineLayer
+import org.maplibre.android.style.layers.Property
+import org.maplibre.android.style.layers.PropertyFactory
+import org.maplibre.android.style.sources.GeoJsonSource
+import org.maplibre.geojson.LineString
+import org.maplibre.geojson.Point
 import org.maplibre.android.camera.CameraUpdateFactory
 import org.maplibre.android.geometry.LatLng
 import org.maplibre.android.maps.MapLibreMap
@@ -130,7 +148,8 @@ fun MapScreen(
         ?: remember { mutableStateOf(TrackingService.TrackingState()) }
 
     val trackSessions by db.trackDao().getAllSessionsFlow().collectAsState(initial = emptyList())
-    val activeSessionId = trackingState.sessionId
+    var userSelectedSessionId by remember { mutableStateOf<Long?>(null) }
+    val activeSessionId = trackingState.sessionId ?: userSelectedSessionId ?: trackSessions.firstOrNull()?.id
 
     val trackPointsFlow = remember(activeSessionId) {
         if (activeSessionId != null) db.trackDao().getPointsForSessionFlow(activeSessionId)
@@ -192,129 +211,291 @@ fun MapScreen(
     }
 
     var mapLibreMap by remember { mutableStateOf<MapLibreMap?>(null) }
+    var userLocationFix by remember { mutableStateOf<LocationFix?>(null) }
 
-    LaunchedEffect(mapLibreMap, tagEntities, trackPoints) {
-        val map = mapLibreMap ?: return@LaunchedEffect
+    LaunchedEffect(context) {
+        if (hasLocationPermission(context)) {
+            LocationProvider(context).updates(intervalMs = 3000L).collect { fix ->
+                userLocationFix = fix
+            }
+        }
+    }
+
+    val currentLocationFix = trackingState.lastFix ?: userLocationFix
+
+    val updateMapStyleAndData: (MapLibreMap) -> Unit = { map ->
         map.clear()
 
-        if (trackPoints.size >= 2) {
-            val latLngs = trackPoints.map { LatLng(it.latitude, it.longitude) }
-            map.addPolyline(
-                PolylineOptions()
-                    .addAll(latLngs)
-                    .color(Color.RED)
-                    .width(5f)
-            )
-        }
-
         tagEntities.forEach { tag ->
+            val icon = createTagMarkerIcon(
+                context = context,
+                title = tag.namaTiang ?: "Tag",
+                isWaypoint = tag.photoPath.isBlank(),
+                markerColorHex = tag.markerColor
+            )
             map.addMarker(
                 MarkerOptions()
                     .position(LatLng(tag.latitude, tag.longitude))
                     .title(tag.namaTiang ?: "Tag Foto")
                     .snippet(tag.id.toString())
+                    .icon(icon)
             )
+        }
+
+        currentLocationFix?.let { userFix ->
+            val userIcon = createUserLocationIcon(context, userFix.bearingDegrees)
+            map.addMarker(
+                MarkerOptions()
+                    .position(LatLng(userFix.latitude, userFix.longitude))
+                    .title("Lokasi Saya")
+                    .icon(userIcon)
+            )
+        }
+
+        if (trackPoints.size >= 2) {
+            val latLngs = trackPoints.sortedBy { it.timestampEpochMs }.map { LatLng(it.latitude, it.longitude) }
+            val currentSession = trackSessions.find { it.id == activeSessionId }
+            val polylineColor = if (currentSession?.isImported == true) Color.BLUE else Color.RED
+            map.addPolyline(
+                PolylineOptions()
+                    .addAll(latLngs)
+                    .color(polylineColor)
+                    .width(6f)
+            )
+        }
+
+        map.getStyle { style ->
+            val sourceId = "track-line-source"
+            val layerId = "track-line-layer"
+
+            Log.d("MapDebug", "Jumlah titik di peta: ${trackPoints.size}")
+
+            val pointsList = trackPoints.sortedBy { it.timestampEpochMs }.map { Point.fromLngLat(it.longitude, it.latitude) }
+            if (pointsList.isNotEmpty()) {
+                val lineString = LineString.fromLngLats(pointsList)
+
+                var existingSource = style.getSourceAs<GeoJsonSource>(sourceId)
+                if (existingSource == null) {
+                    existingSource = GeoJsonSource(sourceId, lineString)
+                    style.addSource(existingSource)
+                } else {
+                    existingSource.setGeoJson(lineString)
+                }
+
+                val currentSession = trackSessions.find { it.id == activeSessionId }
+                val colorHex = if (currentSession?.isImported == true) "#0000FF" else "#FF0000"
+
+                val existingLayer = style.getLayer(layerId)
+                if (existingLayer == null) {
+                    val lineLayer = LineLayer(layerId, sourceId).withProperties(
+                        PropertyFactory.lineColor(colorHex),
+                        PropertyFactory.lineWidth(6f),
+                        PropertyFactory.lineJoin(Property.LINE_JOIN_ROUND),
+                        PropertyFactory.lineCap(Property.LINE_CAP_ROUND)
+                    )
+                    style.addLayer(lineLayer)
+                } else {
+                    existingLayer.setProperties(
+                        PropertyFactory.lineColor(colorHex),
+                        PropertyFactory.lineWidth(6f)
+                    )
+                }
+            }
         }
     }
 
+    LaunchedEffect(mapLibreMap, tagEntities, trackPoints, trackSessions, activeSessionId, currentLocationFix) {
+        val map = mapLibreMap ?: return@LaunchedEffect
+        updateMapStyleAndData(map)
+    }
+
+    val isInspection = LocalInspectionMode.current
+
     Box(modifier = modifier.fillMaxSize()) {
-        AndroidView(
-            modifier = Modifier.fillMaxSize(),
-            factory = { ctx ->
-                MapEngine.ensureInit(ctx)
-                MapView(ctx).apply {
-                    onCreate(null)
-                    getMapAsync { map ->
-                        mapLibreMap = map
-                        map.setStyle(MapEngine.STYLE_URL)
-                        map.setOnMarkerClickListener { marker ->
-                            val clickedTag = latestTagEntities.value.find {
-                                it.id.toString() == marker.snippet
+        if (isInspection) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .statusBarsPadding()
+                    .background(MaterialTheme.colorScheme.surfaceVariant),
+                contentAlignment = Alignment.Center
+            ) {
+                Text(
+                    text = "Map View",
+                    style = MaterialTheme.typography.bodyLarge,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+        } else {
+            AndroidView(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .statusBarsPadding(),
+                factory = { ctx ->
+                    MapEngine.ensureInit(ctx)
+                    MapView(ctx).apply {
+                        onCreate(null)
+                        getMapAsync { map ->
+                            mapLibreMap = map
+                            map.setStyle(MapEngine.STYLE_URL) { _ ->
+                                updateMapStyleAndData(map)
                             }
-                            if (clickedTag != null) {
-                                selectedMarkerTag = clickedTag
-                                true
-                            } else {
-                                false
+                            map.setOnMarkerClickListener { marker ->
+                                val clickedTag = latestTagEntities.value.find {
+                                    it.id.toString() == marker.snippet
+                                }
+                                if (clickedTag != null) {
+                                    selectedMarkerTag = clickedTag
+                                    true
+                                } else {
+                                    false
+                                }
                             }
                         }
                     }
-                }
-            },
-            update = {
-                val map = mapLibreMap ?: return@AndroidView
-                map.clear()
+                },
+                update = { _ ->
+                    val map = mapLibreMap ?: return@AndroidView
+                    updateMapStyleAndData(map)
 
-                if (trackPoints.size >= 2) {
-                    val latLngs = trackPoints.map { LatLng(it.latitude, it.longitude) }
-                    map.addPolyline(
-                        PolylineOptions()
-                            .addAll(latLngs)
-                            .color(Color.RED)
-                            .width(5f)
-                    )
+                    val lastPoint = trackPoints.lastOrNull()
+                    if (lastPoint != null) {
+                        val position = LatLng(lastPoint.latitude, lastPoint.longitude)
+                        map.animateCamera(CameraUpdateFactory.newLatLngZoom(position, 15.0))
+                    } else {
+                        val firstTag = tagEntities.firstOrNull()
+                        if (firstTag != null) {
+                            val position = LatLng(firstTag.latitude, firstTag.longitude)
+                            map.animateCamera(CameraUpdateFactory.newLatLngZoom(position, 15.0))
+                        }
+                    }
                 }
-
-                tagEntities.forEach { tag ->
-                    map.addMarker(
-                        MarkerOptions()
-                            .position(LatLng(tag.latitude, tag.longitude))
-                            .title(tag.namaTiang ?: "Tag Foto")
-                            .snippet(tag.id.toString())
-                    )
-                }
-
-                val lastPoint = trackPoints.lastOrNull()
-                if (lastPoint != null) {
-                    val position = LatLng(lastPoint.latitude, lastPoint.longitude)
-                    map.animateCamera(CameraUpdateFactory.newLatLngZoom(position, 15.0))
-                }
-            }
-        )
+            )
+        }
 
         Row(
             modifier = Modifier
                 .align(Alignment.TopCenter)
-                .padding(top = 16.dp),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 16.dp),
+            horizontalArrangement = Arrangement.Center,
             verticalAlignment = Alignment.CenterVertically
         ) {
             Button(
                 onClick = { showTrackSelectorSheet = true },
-                shape = RoundedCornerShape(24.dp)
+                shape = RoundedCornerShape(24.dp),
+                modifier = Modifier.widthIn(max = 280.dp)
             ) {
                 Text(
                     text = trackingState.sessionName.takeIf { it.isNotBlank() }
-                        ?.let { "Track: $it" } ?: "Pilih Track"
+                        ?.let { "Track: $it" } ?: "Pilih Track",
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
                 )
             }
-            IconButton(
-                onClick = { showTagGalleryScreen = true },
+        }
+
+        val currentSession = trackSessions.find { it.id == activeSessionId }
+        val displayDistanceMeters = if (trackingState.isRecording && trackingState.sessionId == activeSessionId) {
+            trackingState.distanceMeters
+        } else {
+            currentSession?.totalDistanceMeters ?: 0f
+        }
+
+        Card(
+            modifier = Modifier
+                .align(Alignment.TopCenter)
+                .padding(top = 68.dp),
+            colors = CardDefaults.cardColors(
+                containerColor = MaterialTheme.colorScheme.surface.copy(alpha = 0.92f)
+            ),
+            shape = RoundedCornerShape(20.dp),
+            elevation = CardDefaults.cardElevation(defaultElevation = 6.dp)
+        ) {
+            Row(
                 modifier = Modifier
-                    .background(MaterialTheme.colorScheme.surfaceVariant, CircleShape)
-                    .padding(8.dp)
+                    .padding(horizontal = 16.dp, vertical = 8.dp),
+                horizontalArrangement = Arrangement.spacedBy(16.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "📏 Jarak: ${String.format(Locale.US, "%.2f km", displayDistanceMeters / 1000f)}",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.primary
+                )
+                Text(
+                    text = "📸 Tag: $activeTagCount Foto",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.secondary
+                )
+            }
+        }
+
+        Column(
+            modifier = Modifier
+                .align(Alignment.CenterEnd)
+                .padding(end = 16.dp, bottom = 100.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            FloatingActionButton(
+                onClick = {
+                    val fix = currentLocationFix
+                    if (fix != null) {
+                        val userPos = LatLng(fix.latitude, fix.longitude)
+                        mapLibreMap?.animateCamera(CameraUpdateFactory.newLatLngZoom(userPos, 16.0))
+                    } else {
+                        scope.launch {
+                            val fresh = withContext(Dispatchers.IO) { LocationProvider(context).getFreshFix(3000L) }
+                            if (fresh != null) {
+                                userLocationFix = fresh
+                                val userPos = LatLng(fresh.latitude, fresh.longitude)
+                                mapLibreMap?.animateCamera(CameraUpdateFactory.newLatLngZoom(userPos, 16.0))
+                            } else {
+                                Toast.makeText(context, "Mencari sinyal GPS...", Toast.LENGTH_SHORT).show()
+                            }
+                        }
+                    }
+                },
+                containerColor = MaterialTheme.colorScheme.surfaceVariant,
+                contentColor = MaterialTheme.colorScheme.onSurfaceVariant
+            ) {
+                Icon(
+                    imageVector = Icons.Default.MyLocation,
+                    contentDescription = "Lokasi Saya"
+                )
+            }
+
+            FloatingActionButton(
+                onClick = { showTagGalleryScreen = true },
+                containerColor = MaterialTheme.colorScheme.surfaceVariant,
+                contentColor = MaterialTheme.colorScheme.onSurfaceVariant
             ) {
                 Icon(
                     imageVector = Icons.Default.PhotoLibrary,
-                    contentDescription = "Galeri Tag",
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant
+                    contentDescription = "Galeri Tag"
                 )
             }
+
             if (activeSessionId != null) {
-                IconButton(
+                FloatingActionButton(
                     onClick = { showExportMenuDialog = true },
-                    modifier = Modifier
-                        .background(MaterialTheme.colorScheme.surfaceVariant, CircleShape)
-                        .padding(8.dp)
+                    containerColor = MaterialTheme.colorScheme.surfaceVariant,
+                    contentColor = MaterialTheme.colorScheme.onSurfaceVariant
                 ) {
                     Icon(
                         imageVector = Icons.Default.Share,
-                        contentDescription = "Ekspor Track",
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant
+                        contentDescription = "Ekspor Track"
                     )
                 }
             }
         }
+
+        MapScaleBar(
+            map = mapLibreMap,
+            modifier = Modifier
+                .align(Alignment.BottomStart)
+                .padding(start = 16.dp, bottom = 100.dp)
+        )
 
         Column(
             modifier = Modifier
@@ -337,7 +518,9 @@ fun MapScreen(
                         Text(
                             text = "Track: ${trackingState.sessionName}",
                             style = MaterialTheme.typography.titleMedium,
-                            color = MaterialTheme.colorScheme.primary
+                            color = MaterialTheme.colorScheme.primary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
                         )
                         Spacer(modifier = Modifier.height(6.dp))
                         Row(
@@ -496,12 +679,24 @@ fun MapScreen(
                                 SimpleDateFormat("yyyyMMdd_HHmm", Locale.US).format(Date())
                             val name =
                                 trackNameInput.trim().ifBlank { "Track_$defaultFormat" }
-                            val intent = Intent(context, TrackingService::class.java).apply {
-                                action = TrackingService.ACTION_START_TRACKING
-                                putExtra(TrackingService.EXTRA_SESSION_NAME, name)
-                            }
-                            context.startService(intent)
                             showStartTrackingDialog = false
+                            scope.launch(Dispatchers.IO) {
+                                val newSession = TrackSessionEntity(
+                                    name = name,
+                                    startTimeEpochMs = System.currentTimeMillis(),
+                                    isRecording = true
+                                )
+                                val newSessionId = db.trackDao().insertSession(newSession)
+                                withContext(Dispatchers.Main) {
+                                    val intent = Intent(context, TrackingService::class.java).apply {
+                                        action = TrackingService.ACTION_START_TRACKING
+                                        putExtra(TrackingService.EXTRA_SESSION_NAME, name)
+                                        putExtra(TrackingService.EXTRA_SESSION_ID, newSessionId)
+                                    }
+                                    context.startService(intent)
+                                    Toast.makeText(context, "Track baru dimulai: $name", Toast.LENGTH_SHORT).show()
+                                }
+                            }
                         }
                     ) {
                         Text(text = "Mulai")
@@ -568,10 +763,33 @@ fun MapScreen(
                                 scope.launch(Dispatchers.IO) {
                                     val sid = pendingSessionId ?: activeSessionId
                                     if (sid != null) {
+                                        val file = ExportService.exportToKMZ(sid, context)
+                                        withContext(Dispatchers.Main) {
+                                            if (file != null) {
+                                                Toast.makeText(context, "File KMZ berhasil disimpan di ${file.absolutePath}", Toast.LENGTH_LONG).show()
+                                                ExportService.shareFile(context, file, "application/vnd.google-earth.kmz")
+                                            } else {
+                                                Toast.makeText(context, "Gagal mengekspor KMZ", Toast.LENGTH_SHORT).show()
+                                            }
+                                        }
+                                    }
+                                }
+                            },
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text(text = "Ekspor KMZ (Bawa Foto)")
+                        }
+
+                        OutlinedButton(
+                            onClick = {
+                                showExportMenuDialog = false
+                                scope.launch(Dispatchers.IO) {
+                                    val sid = pendingSessionId ?: activeSessionId
+                                    if (sid != null) {
                                         val file = ExportService.exportToKML(sid, context)
                                         withContext(Dispatchers.Main) {
                                             if (file != null) {
-                                                Toast.makeText(context, "File berhasil disimpan di ${file.absolutePath}", Toast.LENGTH_LONG).show()
+                                                Toast.makeText(context, "File KML berhasil disimpan di ${file.absolutePath}", Toast.LENGTH_LONG).show()
                                                 ExportService.shareFile(context, file, "application/vnd.google-earth.kml+xml")
                                             } else {
                                                 Toast.makeText(context, "Gagal mengekspor KML", Toast.LENGTH_SHORT).show()
@@ -582,53 +800,7 @@ fun MapScreen(
                             },
                             modifier = Modifier.fillMaxWidth()
                         ) {
-                            Text(text = "Ekspor ke KML")
-                        }
-
-                        Button(
-                            onClick = {
-                                showExportMenuDialog = false
-                                scope.launch(Dispatchers.IO) {
-                                    val sid = pendingSessionId ?: activeSessionId
-                                    if (sid != null) {
-                                        val file = ExportService.exportToGPX(sid, context)
-                                        withContext(Dispatchers.Main) {
-                                            if (file != null) {
-                                                Toast.makeText(context, "File berhasil disimpan di ${file.absolutePath}", Toast.LENGTH_LONG).show()
-                                                ExportService.shareFile(context, file, "application/gpx+xml")
-                                            } else {
-                                                Toast.makeText(context, "Gagal mengekspor GPX", Toast.LENGTH_SHORT).show()
-                                            }
-                                        }
-                                    }
-                                }
-                            },
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Text(text = "Ekspor ke GPX")
-                        }
-
-                        Button(
-                            onClick = {
-                                showExportMenuDialog = false
-                                scope.launch(Dispatchers.IO) {
-                                    val sid = pendingSessionId ?: activeSessionId
-                                    if (sid != null) {
-                                        val file = ExportService.exportToCSV(sid, context)
-                                        withContext(Dispatchers.Main) {
-                                            if (file != null) {
-                                                Toast.makeText(context, "File berhasil disimpan di ${file.absolutePath}", Toast.LENGTH_LONG).show()
-                                                ExportService.shareFile(context, file, "text/csv")
-                                            } else {
-                                                Toast.makeText(context, "Gagal mengekspor CSV", Toast.LENGTH_SHORT).show()
-                                            }
-                                        }
-                                    }
-                                }
-                            },
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Text(text = "Ekspor ke CSV")
+                            Text(text = "Ekspor KML (Tanpa Foto)")
                         }
                     }
                 },
@@ -693,6 +865,7 @@ fun MapScreen(
                 activeSessionId = activeSessionId,
                 onDismiss = { showTrackSelectorSheet = false },
                 onSelectSession = { sessionId ->
+                    userSelectedSessionId = sessionId
                     if (trackingState.isRecording && sessionId != activeSessionId) {
                         Toast.makeText(
                             context,
@@ -907,4 +1080,169 @@ private fun formatDuration(durationMs: Long): String {
     val s = totalSec % 60
     return if (h > 0) String.format(Locale.US, "%02d:%02d:%02d", h, m, s)
     else String.format(Locale.US, "%02d:%02d", m, s)
+}
+
+private fun createTagMarkerIcon(
+    context: Context,
+    title: String,
+    isWaypoint: Boolean = false,
+    markerColorHex: String? = null
+): org.maplibre.android.annotations.Icon {
+    val density = context.resources.displayMetrics.density
+    val sizePx = (36 * density).toInt()
+    val bitmap = Bitmap.createBitmap(sizePx, sizePx, Bitmap.Config.ARGB_8888)
+    val canvas = android.graphics.Canvas(bitmap)
+
+    val bgPaint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+        color = android.graphics.Color.WHITE
+        style = android.graphics.Paint.Style.FILL
+    }
+    canvas.drawCircle(sizePx / 2f, sizePx / 2f, sizePx / 2f, bgPaint)
+
+    val colorHex = if (!markerColorHex.isNullOrBlank()) {
+        markerColorHex
+    } else if (isWaypoint) {
+        "#757575"
+    } else {
+        "#FF5722"
+    }
+
+    val parsedColor = runCatching { android.graphics.Color.parseColor(colorHex) }.getOrDefault(android.graphics.Color.parseColor("#FF5722"))
+
+    val fillPaint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+        color = parsedColor
+        style = android.graphics.Paint.Style.FILL
+    }
+    canvas.drawCircle(sizePx / 2f, sizePx / 2f, (sizePx / 2f) - (3 * density), fillPaint)
+
+    val centerPaint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+        color = android.graphics.Color.WHITE
+        style = android.graphics.Paint.Style.FILL
+    }
+    canvas.drawCircle(sizePx / 2f, sizePx / 2f, 4 * density, centerPaint)
+
+    return org.maplibre.android.annotations.IconFactory.getInstance(context).fromBitmap(bitmap)
+}
+
+private fun createUserLocationIcon(context: Context, bearing: Float?): org.maplibre.android.annotations.Icon {
+    val density = context.resources.displayMetrics.density
+    val sizePx = (32 * density).toInt()
+    val bitmap = Bitmap.createBitmap(sizePx, sizePx, Bitmap.Config.ARGB_8888)
+    val canvas = android.graphics.Canvas(bitmap)
+
+    val outerPaint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+        color = android.graphics.Color.parseColor("#4285F4")
+        alpha = 70
+        style = android.graphics.Paint.Style.FILL
+    }
+    canvas.drawCircle(sizePx / 2f, sizePx / 2f, sizePx / 2f, outerPaint)
+
+    val borderPaint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+        color = android.graphics.Color.WHITE
+        style = android.graphics.Paint.Style.FILL
+    }
+    canvas.drawCircle(sizePx / 2f, sizePx / 2f, 10 * density, borderPaint)
+
+    val innerPaint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+        color = android.graphics.Color.parseColor("#1A73E8")
+        style = android.graphics.Paint.Style.FILL
+    }
+    canvas.drawCircle(sizePx / 2f, sizePx / 2f, 7 * density, innerPaint)
+
+    return org.maplibre.android.annotations.IconFactory.getInstance(context).fromBitmap(bitmap)
+}
+
+@Composable
+private fun MapScaleBar(
+    map: MapLibreMap?,
+    modifier: Modifier = Modifier
+) {
+    val context = LocalContext.current
+    val density = context.resources.displayMetrics.density
+    var scaleText by remember { mutableStateOf("") }
+    var barWidthDp by remember { mutableStateOf(60.dp) }
+
+    fun updateScale() {
+        val m = map ?: return
+        val camera = m.cameraPosition
+        val zoom = camera.zoom
+        val lat = camera.target?.latitude ?: 0.0
+
+        val metersPerPixel = 156543.03392 * Math.cos(Math.toRadians(lat)) / Math.pow(2.0, zoom)
+        val targetMeters = 80 * density * metersPerPixel
+
+        val (niceMeters, label) = getNiceDistance(targetMeters)
+        val actualPixels = niceMeters / metersPerPixel
+        val actualDp = (actualPixels / density).toInt().coerceIn(30, 120).dp
+
+        scaleText = label
+        barWidthDp = actualDp
+    }
+
+    DisposableEffect(map) {
+        val m = map
+        if (m != null) {
+            val listener = MapLibreMap.OnCameraMoveListener {
+                updateScale()
+            }
+            m.addOnCameraMoveListener(listener)
+            updateScale()
+            onDispose {
+                runCatching { m.removeOnCameraMoveListener(listener) }
+            }
+        } else {
+            onDispose { }
+        }
+    }
+
+    if (scaleText.isNotBlank()) {
+        Card(
+            modifier = modifier,
+            colors = CardDefaults.cardColors(
+                containerColor = MaterialTheme.colorScheme.surface.copy(alpha = 0.85f)
+            ),
+            shape = RoundedCornerShape(6.dp),
+            elevation = CardDefaults.cardElevation(defaultElevation = 2.dp)
+        ) {
+            Column(
+                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                horizontalAlignment = Alignment.CenterHorizontally
+            ) {
+                Text(
+                    text = scaleText,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurface
+                )
+                Spacer(modifier = Modifier.height(2.dp))
+                Box(
+                    modifier = Modifier
+                        .width(barWidthDp)
+                        .height(3.dp)
+                        .background(MaterialTheme.colorScheme.onSurface, RoundedCornerShape(1.dp))
+                )
+            }
+        }
+    }
+}
+
+private fun getNiceDistance(meters: Double): Pair<Double, String> {
+    val steps = doubleArrayOf(
+        1.0, 2.0, 5.0, 10.0, 20.0, 50.0, 100.0, 200.0, 500.0,
+        1000.0, 2000.0, 5000.0, 10000.0, 20000.0, 50000.0, 100000.0, 200000.0, 500000.0
+    )
+    val best = steps.minByOrNull { Math.abs(it - meters) } ?: 100.0
+    val label = if (best >= 1000.0) {
+        "${(best / 1000.0).toInt()} km"
+    } else {
+        "${best.toInt()} m"
+    }
+    return Pair(best, label)
+}
+
+@Preview(showBackground = true)
+@Composable
+private fun MapScreenPreview() {
+    GeoTagCameraTheme {
+        MapScreen()
+    }
 }

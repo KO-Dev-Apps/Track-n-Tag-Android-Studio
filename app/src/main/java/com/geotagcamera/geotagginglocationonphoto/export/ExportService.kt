@@ -12,70 +12,75 @@ import com.geotagcamera.geotagginglocationonphoto.support.AppLog
 import com.geotagcamera.geotagginglocationonphoto.util.FileHelper
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import java.io.BufferedOutputStream
 import java.io.File
-import java.text.SimpleDateFormat
-import java.util.Date
+import java.io.FileInputStream
+import java.io.FileOutputStream
 import java.util.Locale
-import java.util.TimeZone
+import java.util.zip.ZipEntry
+import java.util.zip.ZipOutputStream
 
 object ExportService {
     private const val TAG = "ExportService"
 
     data class ExportResult(
-        val kmlFile: File? = null,
-        val gpxFile: File? = null,
-        val csvFile: File? = null
+        val kmzFile: File? = null,
+        val kmlFile: File? = null
     )
 
-    suspend fun exportToKML(sessionId: Long, context: Context): File? = exportFormat(context, sessionId, "kml")
-    suspend fun exportToGPX(sessionId: Long, context: Context): File? = exportFormat(context, sessionId, "gpx")
-    suspend fun exportToCSV(sessionId: Long, context: Context): File? = exportFormat(context, sessionId, "csv")
-
-    suspend fun exportFormat(context: Context, sessionId: Long, format: String): File? = withContext(Dispatchers.IO) {
+    suspend fun exportToKMZ(sessionId: Long, context: Context): File? = withContext(Dispatchers.IO) {
         val db = AppDatabase.get(context)
         val session = db.trackDao().getSessionById(sessionId) ?: return@withContext null
         val points = db.trackDao().getPointsForSession(sessionId)
         val tags = db.trackDao().getTagsForSession(sessionId)
 
-        val baseExportsDir = FileHelper.getExportsDir(context)
+        val exportsDir = FileHelper.getExportsDir(context)
         val safeName = session.name.replace("[^a-zA-Z0-9_-]".toRegex(), "_")
-        val sessionExportsDir = File(baseExportsDir, safeName)
-        if (!sessionExportsDir.exists()) sessionExportsDir.mkdirs()
+        val kmzFile = File(exportsDir, "$safeName.kmz")
 
-        val file = File(sessionExportsDir, "$safeName.$format")
-        when (format.lowercase()) {
-            "kml" -> writeKml(file, session, points, tags)
-            "gpx" -> writeGpx(file, session, points, tags)
-            "csv" -> writeCsv(file, session, points, tags)
-            else -> return@withContext null
-        }
-        if (file.exists()) file else null
+        runCatching {
+            ZipOutputStream(BufferedOutputStream(FileOutputStream(kmzFile))).use { zos ->
+                // Write doc.kml entry
+                zos.putNextEntry(ZipEntry("doc.kml"))
+                val kmlContent = buildKmlString(session, points, tags)
+                zos.write(kmlContent.toByteArray(Charsets.UTF_8))
+                zos.closeEntry()
+
+                // Write images folder entries
+                tags.forEach { tag ->
+                    if (tag.photoPath.isNotBlank()) {
+                        val imgFile = File(tag.photoPath)
+                        if (imgFile.exists() && imgFile.isFile) {
+                            val entryName = "images/${imgFile.name}"
+                            zos.putNextEntry(ZipEntry(entryName))
+                            FileInputStream(imgFile).use { fis ->
+                                fis.copyTo(zos)
+                            }
+                            zos.closeEntry()
+                        }
+                    }
+                }
+            }
+        }.onFailure { AppLog.e(TAG, "KMZ Export failed", it) }
+
+        if (kmzFile.exists() && kmzFile.length() > 0) kmzFile else null
     }
 
-    suspend fun exportTrackSession(context: Context, sessionId: Long): ExportResult = withContext(Dispatchers.IO) {
+    suspend fun exportToKML(sessionId: Long, context: Context): File? = withContext(Dispatchers.IO) {
         val db = AppDatabase.get(context)
-        val session = db.trackDao().getSessionById(sessionId) ?: return@withContext ExportResult()
+        val session = db.trackDao().getSessionById(sessionId) ?: return@withContext null
         val points = db.trackDao().getPointsForSession(sessionId)
         val tags = db.trackDao().getTagsForSession(sessionId)
 
-        val baseExportsDir = FileHelper.getExportsDir(context)
+        val exportsDir = FileHelper.getExportsDir(context)
         val safeName = session.name.replace("[^a-zA-Z0-9_-]".toRegex(), "_")
-        val sessionExportsDir = File(baseExportsDir, safeName)
-        if (!sessionExportsDir.exists()) sessionExportsDir.mkdirs()
+        val kmlFile = File(exportsDir, "$safeName.kml")
 
-        val kmlFile = File(sessionExportsDir, "$safeName.kml")
-        val gpxFile = File(sessionExportsDir, "$safeName.gpx")
-        val csvFile = File(sessionExportsDir, "$safeName.csv")
+        runCatching {
+            kmlFile.writeText(buildKmlString(session, points, tags), Charsets.UTF_8)
+        }.onFailure { AppLog.e(TAG, "KML Export failed", it) }
 
-        runCatching { writeKml(kmlFile, session, points, tags) }.onFailure { AppLog.w(TAG, "KML Export failed", it) }
-        runCatching { writeGpx(gpxFile, session, points, tags) }.onFailure { AppLog.w(TAG, "GPX Export failed", it) }
-        runCatching { writeCsv(csvFile, session, points, tags) }.onFailure { AppLog.w(TAG, "CSV Export failed", it) }
-
-        ExportResult(
-            kmlFile = if (kmlFile.exists()) kmlFile else null,
-            gpxFile = if (gpxFile.exists()) gpxFile else null,
-            csvFile = if (csvFile.exists()) csvFile else null
-        )
+        if (kmlFile.exists() && kmlFile.length() > 0) kmlFile else null
     }
 
     fun shareFile(context: Context, file: File, mimeType: String = "*/*") {
@@ -98,128 +103,122 @@ object ExportService {
         }
     }
 
-    private fun writeKml(file: File, session: TrackSessionEntity, points: List<TrackPointEntity>, tags: List<TagEntity>) {
+    private fun buildKmlString(
+        session: TrackSessionEntity,
+        points: List<TrackPointEntity>,
+        tags: List<TagEntity>
+    ): String {
         val newLine = "\r\n"
-        file.bufferedWriter().use { writer ->
-            writer.write("<?xml version=\"1.0\" encoding=\"UTF-8\"?>" + newLine)
-            writer.write("<kml xmlns=\"http://www.opengis.net/kml/2.2\">" + newLine)
-            writer.write(" <Document>" + newLine)
-            writer.write("  <name>${escapeXml(session.name)}</name>" + newLine)
-            writer.write("  <description><![CDATA[Session: ${session.name}, Points: ${points.size}, Tags: ${tags.size}]]></description>" + newLine)
+        val sb = StringBuilder()
 
-            // Track style
-            writer.write("  <Style id=\"TrackStyle\">" + newLine)
-            writer.write("   <LineStyle><color>ff0000ff</color><width>4</width></LineStyle>" + newLine)
-            writer.write("  </Style>" + newLine)
+        sb.append("<?xml version=\"1.0\" encoding=\"UTF-8\"?>").append(newLine)
+        sb.append("<kml xmlns=\"http://www.opengis.net/kml/2.2\">").append(newLine)
+        sb.append(" <Document>").append(newLine)
+        sb.append("  <name>${escapeXml(session.name)}</name>").append(newLine)
+        sb.append("  <description><![CDATA[Session: ${session.name}, Points: ${points.size}, Tags: ${tags.size}]]></description>").append(newLine)
 
-            // Tags (Placemarks)
-            tags.forEachIndexed { index, tag ->
-                val tagTitle = tag.namaTiang ?: "Tag #${index + 1}"
-                val tagDesc = "Nama Tiang: ${tag.namaTiang ?: "-"}\nJenis: ${tag.jenisTiang ?: "-"}\nSegmen: ${tag.segmenTiang ?: "-"}\nKeterangan: ${tag.keterangan ?: "-"}\nPhoto: ${tag.photoPath}"
-                writer.write("  <Placemark id=\"tag_${tag.id}\">" + newLine)
-                writer.write("   <name>${escapeXml(tagTitle)}</name>" + newLine)
-                writer.write("   <description><![CDATA[$tagDesc]]></description>" + newLine)
-                writer.write("   <Point>" + newLine)
-                writer.write("    <coordinates>${tag.longitude},${tag.latitude},${tag.altitudeMeters ?: 0.0}</coordinates>" + newLine)
-                writer.write("   </Point>" + newLine)
-                writer.write("  </Placemark>" + newLine)
+        // Track style
+        sb.append("  <Style id=\"TrackStyle\">").append(newLine)
+        sb.append("   <LineStyle><color>ff0000ff</color><width>4</width></LineStyle>").append(newLine)
+        sb.append("  </Style>").append(newLine)
+
+        // Generate <Style> with <IconStyle> for each unique tag color in ABGR format
+        val uniqueColors = tags.map { tag ->
+            val c = if (!tag.markerColor.isNullOrBlank()) {
+                tag.markerColor
+            } else if (tag.photoPath.isBlank()) {
+                "#757575"
+            } else {
+                "#FF5722"
             }
+            c.trim().removePrefix("#").lowercase(Locale.US)
+        }.distinct()
 
-            // TrackLine
-            if (points.isNotEmpty()) {
-                writer.write("  <Placemark id=\"track_${session.id}\">" + newLine)
-                writer.write("   <name>${escapeXml(session.name)}</name>" + newLine)
-                writer.write("   <styleUrl>#TrackStyle</styleUrl>" + newLine)
-                writer.write("   <LineString>" + newLine)
-                writer.write("    <coordinates>" + newLine)
-                points.forEach { pt ->
-                    writer.write("     ${pt.longitude},${pt.latitude},${pt.altitudeMeters ?: 0.0}" + newLine)
-                }
-                writer.write("    </coordinates>" + newLine)
-                writer.write("   </LineString>" + newLine)
-                writer.write("  </Placemark>" + newLine)
-            }
-
-            writer.write(" </Document>" + newLine)
-            writer.write("</kml>" + newLine)
-        }
-    }
-
-    private fun writeGpx(file: File, session: TrackSessionEntity, points: List<TrackPointEntity>, tags: List<TagEntity>) {
-        val newLine = "\r\n"
-        val dfGpx = SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss'Z'", Locale.US).apply {
-            timeZone = TimeZone.getTimeZone("UTC")
+        uniqueColors.forEach { cleanHex ->
+            val styleId = "style_$cleanHex"
+            val abgr = htmlHexToKmlAbgr("#$cleanHex")
+            sb.append("  <Style id=\"$styleId\">").append(newLine)
+            sb.append("   <IconStyle>").append(newLine)
+            sb.append("    <color>$abgr</color>").append(newLine)
+            sb.append("    <scale>1.1</scale>").append(newLine)
+            sb.append("    <Icon><href>http://maps.google.com/mapfiles/kml/pushpin/wht-pushpin.png</href></Icon>").append(newLine)
+            sb.append("   </IconStyle>").append(newLine)
+            sb.append("  </Style>").append(newLine)
         }
 
-        file.bufferedWriter().use { writer ->
-            writer.write("<?xml version=\"1.0\" encoding=\"UTF-8\"?>" + newLine)
-            writer.write("<gpx version=\"1.1\" creator=\"TrackAndTag\" xmlns=\"http://www.topografix.com/GPX/1/1\">" + newLine)
-            writer.write(" <metadata>" + newLine)
-            writer.write("  <name>${escapeXml(session.name)}</name>" + newLine)
-            writer.write("  <time>${dfGpx.format(Date(session.startTimeEpochMs))}</time>" + newLine)
-            writer.write(" </metadata>" + newLine)
-
-            // Waypoints from Tags
-            tags.forEachIndexed { index, tag ->
-                val tagTitle = tag.namaTiang ?: "Tag #${index + 1}"
-                val tagDesc = "Nama Tiang: ${tag.namaTiang ?: "-"}\nJenis: ${tag.jenisTiang ?: "-"}\nSegmen: ${tag.segmenTiang ?: "-"}\nKeterangan: ${tag.keterangan ?: "-"}"
-                writer.write(" <wpt lat=\"${tag.latitude}\" lon=\"${tag.longitude}\">" + newLine)
-                writer.write("  <ele>${tag.altitudeMeters ?: 0.0}</ele>" + newLine)
-                writer.write("  <time>${dfGpx.format(Date(tag.timestampEpochMs))}</time>" + newLine)
-                writer.write("  <name>${escapeXml(tagTitle)}</name>" + newLine)
-                writer.write("  <desc>${escapeXml(tagDesc)}</desc>" + newLine)
-                writer.write(" </wpt>" + newLine)
+        // Tags (Placemarks with custom IconStyle color reference and HTML description)
+        tags.forEachIndexed { index, tag ->
+            val tagTitle = tag.namaTiang ?: "Tag #${index + 1}"
+            val rawColorHex = if (!tag.markerColor.isNullOrBlank()) {
+                tag.markerColor
+            } else if (tag.photoPath.isBlank()) {
+                "#757575"
+            } else {
+                "#FF5722"
             }
+            val cleanHex = rawColorHex.trim().removePrefix("#").lowercase(Locale.US)
+            val styleId = "style_$cleanHex"
 
-            // Track Points
-            if (points.isNotEmpty()) {
-                writer.write(" <trk>" + newLine)
-                writer.write("  <name>${escapeXml(session.name)}</name>" + newLine)
-                writer.write("  <trkseg>" + newLine)
-                points.forEach { pt ->
-                    writer.write("   <trkpt lat=\"${pt.latitude}\" lon=\"${pt.longitude}\">" + newLine)
-                    pt.altitudeMeters?.let { writer.write("    <ele>$it</ele>" + newLine) }
-                    writer.write("    <time>${dfGpx.format(Date(pt.timestampEpochMs))}</time>" + newLine)
-                    pt.speedMps?.let { writer.write("    <speed>$it</speed>" + newLine) }
-                    writer.write("   </trkpt>" + newLine)
-                }
-                writer.write("  </trkseg>" + newLine)
-                writer.write(" </trk>" + newLine)
-            }
+            val imgFile = if (tag.photoPath.isNotBlank()) File(tag.photoPath) else null
+            val imgHtml = if (imgFile != null && imgFile.exists()) {
+                "<br/><img src=\"images/${escapeXml(imgFile.name)}\" width=\"300\" />"
+            } else ""
 
-            writer.write("</gpx>" + newLine)
-        }
-    }
+            val tagDescHtml = "<h3>${escapeXml(tagTitle)}</h3>" +
+                    "<p><b>Nama Tiang:</b> ${escapeXml(tag.namaTiang ?: "-")}<br/>" +
+                    "<b>Jenis:</b> ${escapeXml(tag.jenisTiang ?: "-")}<br/>" +
+                    "<b>Segmen:</b> ${escapeXml(tag.segmenTiang ?: "-")}<br/>" +
+                    "<b>Keterangan:</b> ${escapeXml(tag.keterangan ?: "-")}</p>" +
+                    imgHtml
 
-    private fun writeCsv(file: File, session: TrackSessionEntity, points: List<TrackPointEntity>, tags: List<TagEntity>) {
-        val newLine = "\r\n"
-        val dfCsv = SimpleDateFormat("yyyy-MM-dd HH:mm:ss.SSS", Locale.US).apply {
-            timeZone = TimeZone.getTimeZone("UTC")
+            sb.append("  <Placemark id=\"tag_${tag.id}\">").append(newLine)
+            sb.append("   <name>${escapeXml(tagTitle)}</name>").append(newLine)
+            sb.append("   <styleUrl>#$styleId</styleUrl>").append(newLine)
+            sb.append("   <description><![CDATA[$tagDescHtml]]></description>").append(newLine)
+            sb.append("   <Point>").append(newLine)
+            sb.append("    <coordinates>${tag.longitude},${tag.latitude},${tag.altitudeMeters ?: 0.0}</coordinates>").append(newLine)
+            sb.append("   </Point>").append(newLine)
+            sb.append("  </Placemark>").append(newLine)
         }
 
-        file.bufferedWriter().use { writer ->
-            writer.write("Type,Timestamp,Latitude,Longitude,Altitude(m),Accuracy(m),Nama_Tiang,Jenis_Tiang,Segmen_Tiang,Keterangan,Note_Or_Path" + newLine)
-
-            tags.forEach { tag ->
-                val timeStr = dfCsv.format(Date(tag.timestampEpochMs))
-                val altStr = tag.altitudeMeters?.toString() ?: ""
-                val accStr = tag.accuracyMeters?.toString() ?: ""
-                val nama = (tag.namaTiang ?: "").replace(",", ";")
-                val jenis = (tag.jenisTiang ?: "").replace(",", ";")
-                val segmen = (tag.segmenTiang ?: "").replace(",", ";")
-                val ket = (tag.keterangan ?: "").replace(",", ";")
-                val noteStr = (tag.note ?: tag.photoPath).replace(",", ";")
-                writer.write("TAG,$timeStr,${tag.latitude},${tag.longitude},$altStr,$accStr,$nama,$jenis,$segmen,$ket,$noteStr$newLine")
-            }
-
+        // TrackLine
+        if (points.isNotEmpty()) {
+            sb.append("  <Placemark id=\"track_${session.id}\">").append(newLine)
+            sb.append("   <name>${escapeXml(session.name)}</name>").append(newLine)
+            sb.append("   <styleUrl>#TrackStyle</styleUrl>").append(newLine)
+            sb.append("   <LineString>").append(newLine)
+            sb.append("    <coordinates>").append(newLine)
             points.forEach { pt ->
-                val timeStr = dfCsv.format(Date(pt.timestampEpochMs))
-                val altStr = pt.altitudeMeters?.toString() ?: ""
-                val accStr = pt.accuracyMeters?.toString() ?: ""
-                val speedStr = pt.speedMps?.toString() ?: ""
-                val bearingStr = pt.bearingDegrees?.toString() ?: ""
-                writer.write("TRACK,$timeStr,${pt.latitude},${pt.longitude},$altStr,$accStr,,,,,$speedStr,$bearingStr,$newLine")
+                sb.append("     ${pt.longitude},${pt.latitude},${pt.altitudeMeters ?: 0.0}").append(newLine)
             }
+            sb.append("    </coordinates>").append(newLine)
+            sb.append("   </LineString>").append(newLine)
+            sb.append("  </Placemark>").append(newLine)
+        }
+
+        sb.append(" </Document>").append(newLine)
+        sb.append("</kml>").append(newLine)
+
+        return sb.toString()
+    }
+
+    private fun htmlHexToKmlAbgr(htmlHex: String): String {
+        val clean = htmlHex.trim().removePrefix("#")
+        return try {
+            val colorInt = if (clean.length == 6) {
+                android.graphics.Color.parseColor("#$clean")
+            } else if (clean.length == 8) {
+                android.graphics.Color.parseColor("#$clean")
+            } else {
+                android.graphics.Color.parseColor("#FF5722")
+            }
+            val alpha = android.graphics.Color.alpha(colorInt)
+            val red = android.graphics.Color.red(colorInt)
+            val green = android.graphics.Color.green(colorInt)
+            val blue = android.graphics.Color.blue(colorInt)
+            String.format(Locale.US, "%02x%02x%02x%02x", alpha, blue, green, red)
+        } catch (e: Exception) {
+            "ff2257ff"
         }
     }
 

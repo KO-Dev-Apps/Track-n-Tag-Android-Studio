@@ -19,7 +19,6 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -59,6 +58,7 @@ fun TagFormScreen(
     var segmenTiang by remember { mutableStateOf("") }
     var keterangan by remember { mutableStateOf("") }
     var note by remember { mutableStateOf("") }
+    var selectedColorHex by remember { mutableStateOf("#FF5722") }
 
     val bitmap = remember(photoFile) {
         runCatching { BitmapFactory.decodeFile(photoFile.absolutePath) }.getOrNull()
@@ -86,7 +86,8 @@ fun TagFormScreen(
                                 namaTiang = namaTiang.ifBlank { null },
                                 jenisTiang = jenisTiang.ifBlank { null },
                                 segmenTiang = segmenTiang.ifBlank { null },
-                                keterangan = keterangan.ifBlank { null }
+                                keterangan = keterangan.ifBlank { null },
+                                markerColor = selectedColorHex
                             )
                             onSave(tag)
                         }
@@ -178,6 +179,11 @@ fun TagFormScreen(
                 modifier = Modifier.fillMaxWidth()
             )
 
+            MarkerColorPicker(
+                selectedColorHex = selectedColorHex,
+                onColorSelected = { selectedColorHex = it }
+            )
+
             Button(
                 onClick = {
                     val tag = TagEntity(
@@ -190,7 +196,8 @@ fun TagFormScreen(
                         namaTiang = namaTiang.ifBlank { null },
                         jenisTiang = jenisTiang.ifBlank { null },
                         segmenTiang = segmenTiang.ifBlank { null },
-                        keterangan = keterangan.ifBlank { null }
+                        keterangan = keterangan.ifBlank { null },
+                        markerColor = selectedColorHex
                     )
                     onSave(tag)
                 },

@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -23,14 +24,17 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.FileDownload
 import androidx.compose.material.icons.filled.FileOpen
 import androidx.compose.material.icons.filled.Share
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.ExtendedFloatingActionButton
 import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -57,9 +61,9 @@ import androidx.compose.ui.unit.dp
 import com.geotagcamera.geotagginglocationonphoto.data.AppDatabase
 import com.geotagcamera.geotagginglocationonphoto.data.TrackSessionEntity
 import com.geotagcamera.geotagginglocationonphoto.export.ExportService
+import com.geotagcamera.geotagginglocationonphoto.service.ImportService
 import com.geotagcamera.geotagginglocationonphoto.service.TrackingService
 import com.geotagcamera.geotagginglocationonphoto.util.FileHelper
-import com.geotagcamera.geotagginglocationonphoto.util.TrackImportHelper
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -89,10 +93,11 @@ fun TrackListScreen(
     ) { uri ->
         if (uri != null) {
             scope.launch(Dispatchers.IO) {
-                val success = TrackImportHelper.importFile(context, uri)
+                val result = ImportService.importFile(context, uri)
                 withContext(Dispatchers.Main) {
-                    if (success) {
-                        Toast.makeText(context, "Track berhasil diimpor!", Toast.LENGTH_SHORT).show()
+                    if (result.success) {
+                        val message = "Berhasil mengimpor ${result.routeCount} rute dan ${result.waypointCount} waypoint dari file ${result.fileName}"
+                        Toast.makeText(context, message, Toast.LENGTH_LONG).show()
                     } else {
                         Toast.makeText(context, "Gagal mengimpor file track", Toast.LENGTH_SHORT).show()
                     }
@@ -118,14 +123,38 @@ fun TrackListScreen(
             )
         },
         floatingActionButton = {
-            FloatingActionButton(
-                onClick = {
-                    newTrackName = "Track_" + SimpleDateFormat("yyyyMMdd_HHmm", Locale.US).format(Date())
-                    showNewTrackDialog = true
-                },
-                containerColor = MaterialTheme.colorScheme.primary
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                Icon(imageVector = Icons.Default.Add, contentDescription = "Mulai Track Baru")
+                ExtendedFloatingActionButton(
+                    onClick = {
+                        filePickerLauncher.launch(
+                            arrayOf(
+                                "application/vnd.google-earth.kml+xml",
+                                "application/gpx+xml",
+                                "text/xml",
+                                "*/*"
+                            )
+                        )
+                    },
+                    containerColor = MaterialTheme.colorScheme.secondaryContainer,
+                    contentColor = MaterialTheme.colorScheme.onSecondaryContainer
+                ) {
+                    Icon(imageVector = Icons.Default.FileOpen, contentDescription = null)
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text("Impor Track")
+                }
+
+                FloatingActionButton(
+                    onClick = {
+                        newTrackName = "Track_" + SimpleDateFormat("yyyyMMdd_HHmm", Locale.US).format(Date())
+                        showNewTrackDialog = true
+                    },
+                    containerColor = MaterialTheme.colorScheme.primary
+                ) {
+                    Icon(imageVector = Icons.Default.Add, contentDescription = "Mulai Track Baru")
+                }
             }
         }
     ) { padding ->
@@ -160,11 +189,11 @@ fun TrackListScreen(
                             },
                             onExport = {
                                 scope.launch(Dispatchers.IO) {
-                                    val result = ExportService.exportTrackSession(context, session.id)
+                                    val kmzFile = ExportService.exportToKMZ(session.id, context)
                                     withContext(Dispatchers.Main) {
-                                        if (result.kmlFile != null) {
-                                            Toast.makeText(context, "Track berhasil diekspor!", Toast.LENGTH_SHORT).show()
-                                            ExportService.shareFile(context, result.kmlFile, "application/vnd.google-earth.kml+xml")
+                                        if (kmzFile != null) {
+                                            Toast.makeText(context, "Track KMZ berhasil diekspor!", Toast.LENGTH_SHORT).show()
+                                            ExportService.shareFile(context, kmzFile, "application/vnd.google-earth.kmz")
                                         } else {
                                             Toast.makeText(context, "Gagal mengekspor track", Toast.LENGTH_SHORT).show()
                                         }
@@ -200,11 +229,11 @@ fun TrackListScreen(
                     val target = selectedTrackOption!!
                     selectedTrackOption = null
                     scope.launch(Dispatchers.IO) {
-                        val result = ExportService.exportTrackSession(context, target.id)
+                        val kmzFile = ExportService.exportToKMZ(target.id, context)
                         withContext(Dispatchers.Main) {
-                            if (result.kmlFile != null) {
-                                Toast.makeText(context, "Track berhasil diekspor!", Toast.LENGTH_SHORT).show()
-                                ExportService.shareFile(context, result.kmlFile, "application/vnd.google-earth.kml+xml")
+                            if (kmzFile != null) {
+                                Toast.makeText(context, "Track KMZ berhasil diekspor!", Toast.LENGTH_SHORT).show()
+                                ExportService.shareFile(context, kmzFile, "application/vnd.google-earth.kmz")
                             } else {
                                 Toast.makeText(context, "Gagal mengekspor track", Toast.LENGTH_SHORT).show()
                             }
@@ -335,7 +364,7 @@ fun TrackOptionSheet(
             ) {
                 Icon(imageVector = Icons.Default.Share, contentDescription = null)
                 Spacer(modifier = Modifier.width(8.dp))
-                Text("Ekspor Data (KML / GPX / CSV)")
+                Text("Ekspor Data (KML / KMZ)")
             }
 
             Button(
@@ -387,11 +416,28 @@ fun TrackItemCard(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Text(
-                    text = session.name.ifBlank { "Track Tanpa Nama" },
-                    style = MaterialTheme.typography.titleMedium,
-                    color = MaterialTheme.colorScheme.primary
-                )
+                Row(
+                    modifier = Modifier.weight(1f),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    if (session.isImported) {
+                        Icon(
+                            imageVector = Icons.Default.FileDownload,
+                            contentDescription = "Impor",
+                            tint = MaterialTheme.colorScheme.secondary,
+                            modifier = Modifier.size(20.dp)
+                        )
+                    }
+                    Text(
+                        text = session.name.ifBlank { "Track Tanpa Nama" },
+                        style = MaterialTheme.typography.titleMedium,
+                        color = if (session.isImported) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.primary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                Spacer(modifier = Modifier.width(8.dp))
                 Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                     if (session.isImported) {
                         Text(
@@ -445,9 +491,7 @@ fun TrackItemCard(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.End
             ) {
-                IconButton(onClick = onExport) {
-                    Icon(imageVector = Icons.Default.Share, contentDescription = "Ekspor", tint = MaterialTheme.colorScheme.primary)
-                }
+
                 Spacer(modifier = Modifier.width(8.dp))
                 IconButton(onClick = onDelete) {
                     Icon(imageVector = Icons.Default.Delete, contentDescription = "Hapus", tint = MaterialTheme.colorScheme.error)

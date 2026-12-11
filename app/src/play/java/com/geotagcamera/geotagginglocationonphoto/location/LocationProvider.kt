@@ -24,9 +24,10 @@ class LocationProvider(context: Context) {
     private val client = LocationServices.getFusedLocationProviderClient(context.applicationContext)
 
     @SuppressLint("MissingPermission")
-    fun updates(intervalMs: Long = 2_000L): Flow<LocationFix> = callbackFlow<Location> {
+    fun updates(intervalMs: Long = 5_000L): Flow<LocationFix> = callbackFlow<Location> {
         val request = LocationRequest.Builder(Priority.PRIORITY_HIGH_ACCURACY, intervalMs)
-            .setMinUpdateIntervalMillis(intervalMs / 2)
+            .setMinUpdateIntervalMillis(2_000L)
+            .setMinUpdateDistanceMeters(2f)
             .setWaitForAccurateLocation(false)
             .build()
         val callback = object : LocationCallback() {

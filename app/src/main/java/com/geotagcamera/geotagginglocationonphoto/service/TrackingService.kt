@@ -82,6 +82,10 @@ class TrackingService : Service() {
     private var lastFixTimeMs: Long = 0L
     private var endTimeMs: Long = 0L
 
+    private var lastSavedLat: Double = NOT_AVAILABLE
+    private var lastSavedLon: Double = NOT_AVAILABLE
+    private var lastSavedTimeMs: Long = 0L
+
     private var totalDistance: Float = 0f
     private var distanceInProgress: Float = 0f
     private var distanceLastAltitude: Long = NOT_AVAILABLE_LONG
@@ -176,15 +180,16 @@ class TrackingService : Service() {
     }
 
     fun startTrackingSession(customName: String? = null, existingSessionId: Long? = null) {
-        if (_trackingState.value.isRecording) return
+        if (_trackingState.value.isRecording) {
+            locationJob?.cancel()
+        }
 
         serviceScope.launch {
             val targetId: Long
             val sessionName: String
 
-            val sidToUse = existingSessionId ?: currentSessionId
-            if (sidToUse != null) {
-                val existing = db.trackDao().getSessionById(sidToUse)
+            if (existingSessionId != null) {
+                val existing = db.trackDao().getSessionById(existingSessionId)
                 if (existing != null) {
                     targetId = existing.id
                     sessionName = existing.name
@@ -192,6 +197,18 @@ class TrackingService : Service() {
                     pointCount = existing.pointCount
                     tagCount = existing.tagCount
                     db.trackDao().updateSession(existing.copy(isRecording = true))
+
+                    val points = db.trackDao().getPointsForSession(targetId)
+                    if (points.isNotEmpty()) {
+                        val lastPoint = points.last()
+                        lastSavedLat = lastPoint.latitude
+                        lastSavedLon = lastPoint.longitude
+                        lastSavedTimeMs = lastPoint.timestampEpochMs
+                    } else {
+                        lastSavedLat = NOT_AVAILABLE
+                        lastSavedLon = NOT_AVAILABLE
+                        lastSavedTimeMs = 0L
+                    }
                 } else {
                     val dateStr = SimpleDateFormat("yyyyMMdd_HHmm", Locale.US).format(System.currentTimeMillis())
                     sessionName = if (!customName.isNullOrBlank()) customName else "Track_$dateStr"
@@ -252,6 +269,18 @@ class TrackingService : Service() {
             totalDistance = session.totalDistanceMeters
             pointCount = session.pointCount
             tagCount = session.tagCount
+
+            val points = db.trackDao().getPointsForSession(sessionId)
+            if (points.isNotEmpty()) {
+                val lastPoint = points.last()
+                lastSavedLat = lastPoint.latitude
+                lastSavedLon = lastPoint.longitude
+                lastSavedTimeMs = lastPoint.timestampEpochMs
+            } else {
+                lastSavedLat = NOT_AVAILABLE
+                lastSavedLon = NOT_AVAILABLE
+                lastSavedTimeMs = 0L
+            }
 
             _trackingState.value = TrackingState(
                 isRecording = session.isRecording,
@@ -330,6 +359,10 @@ class TrackingService : Service() {
         locationJob?.cancel()
         locationJob = serviceScope.launch {
             LocationProvider(this@TrackingService).updates(intervalMs = 2000L).collect { fix ->
+                val acc = fix.accuracyMeters ?: STANDARD_ACCURACY
+                if (acc > 50f) {
+                    return@collect // Abaikan titik yang buruk (> 50m)
+                }
                 processLocationFix(fix)
             }
         }
@@ -342,6 +375,38 @@ class TrackingService : Service() {
         val acc = fix.accuracyMeters ?: STANDARD_ACCURACY
         val speed = fix.speedMps
         val time = fix.timestampEpochMs
+
+        // Accuracy Filter: Ignore fixes with accuracy > 50 meters (garbage/spike filter)
+        if (acc > 50f) {
+            return
+        }
+
+        if (lastSavedLat != NOT_AVAILABLE && lastSavedLon != NOT_AVAILABLE && lastSavedTimeMs > 0L) {
+            val lastLocation = Location("last").apply {
+                latitude = lastSavedLat
+                longitude = lastSavedLon
+            }
+            val newLocation = Location("new").apply {
+                latitude = lat
+                longitude = lon
+            }
+            val distance = lastLocation.distanceTo(newLocation)
+            val timeDiffSec = (time - lastSavedTimeMs) / 1000.0f
+
+            if (distance <= 5.0f) {
+                return
+            }
+
+            // Spike filter: unnatural jump (e.g. > 50 meters in < 2 seconds)
+            if (distance > SPIKE_MAX_DISTANCE_METERS && timeDiffSec < SPIKE_MIN_TIME_SECONDS) {
+                AppLog.w(TAG, "GPS Spike detected: moved ${distance}m in ${timeDiffSec}s, ignoring point")
+                return
+            }
+        }
+
+        lastSavedLat = lat
+        lastSavedLon = lon
+        lastSavedTimeMs = time
 
         if (pointCount == 0L) {
             latitudeStart = lat
@@ -599,6 +664,9 @@ class TrackingService : Service() {
         maxSpeed = 0f
         pointCount = 0L
         tagCount = 0L
+        lastSavedLat = NOT_AVAILABLE
+        lastSavedLon = NOT_AVAILABLE
+        lastSavedTimeMs = 0L
         oldNotificationText = ""
     }
 
@@ -631,6 +699,8 @@ class TrackingService : Service() {
         private const val STANDARD_ACCURACY = 10.0f
         private const val SECURITY_COEFFICIENT = 1.7f
         private const val MIN_ALTITUDE_STEP = 8.0
+        private const val SPIKE_MAX_DISTANCE_METERS = 50.0f
+        private const val SPIKE_MIN_TIME_SECONDS = 2.0f
     }
 }
 

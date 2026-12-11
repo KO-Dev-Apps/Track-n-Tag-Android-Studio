@@ -2,7 +2,10 @@ package com.geotagcamera.geotagginglocationonphoto.ui
 
 import android.net.Uri
 import android.widget.Toast
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.material.icons.filled.Place
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -156,6 +159,7 @@ fun TagGalleryScreen(
 
 @Composable
 fun TagGridItem(tag: TagEntity, onClick: () -> Unit) {
+    val hasPhoto = tag.photoPath.isNotBlank() && File(tag.photoPath).exists()
     Card(
         modifier = Modifier
             .size(110.dp)
@@ -164,26 +168,56 @@ fun TagGridItem(tag: TagEntity, onClick: () -> Unit) {
         elevation = CardDefaults.cardElevation(defaultElevation = 2.dp)
     ) {
         Box(modifier = Modifier.fillMaxSize()) {
-            AsyncImage(
-                model = photoImageModel(tag.photoPath),
-                contentDescription = tag.namaTiang ?: "Tag Photo",
-                modifier = Modifier.fillMaxSize(),
-                contentScale = ContentScale.Crop
-            )
-            if (!tag.namaTiang.isNullOrBlank()) {
-                Surface(
-                    color = MaterialTheme.colorScheme.primary.copy(alpha = 0.75f),
+            if (hasPhoto) {
+                AsyncImage(
+                    model = photoImageModel(tag.photoPath),
+                    contentDescription = tag.namaTiang ?: "Tag Photo",
+                    modifier = Modifier.fillMaxSize(),
+                    contentScale = ContentScale.Crop
+                )
+                if (!tag.namaTiang.isNullOrBlank()) {
+                    Surface(
+                        color = MaterialTheme.colorScheme.primary.copy(alpha = 0.75f),
+                        modifier = Modifier
+                            .align(Alignment.BottomStart)
+                            .fillMaxWidth()
+                    ) {
+                        Text(
+                            text = tag.namaTiang,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onPrimary,
+                            modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp),
+                            maxLines = 1
+                        )
+                    }
+                }
+            } else {
+                Box(
                     modifier = Modifier
-                        .align(Alignment.BottomStart)
-                        .fillMaxWidth()
+                        .fillMaxSize()
+                        .background(MaterialTheme.colorScheme.surfaceVariant)
+                        .padding(6.dp),
+                    contentAlignment = Alignment.Center
                 ) {
-                    Text(
-                        text = tag.namaTiang,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onPrimary,
-                        modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp),
-                        maxLines = 1
-                    )
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.Center
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Place,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(28.dp)
+                        )
+                        Spacer(modifier = Modifier.height(4.dp))
+                        Text(
+                            text = tag.namaTiang.takeIf { !it.isNullOrBlank() } ?: "Waypoint",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
                 }
             }
         }
@@ -204,6 +238,7 @@ fun TagDetailDialog(tag: TagEntity, onDismiss: () -> Unit) {
     var segmenTiangInput by remember(tag) { mutableStateOf(tag.segmenTiang.orEmpty()) }
     var keteranganInput by remember(tag) { mutableStateOf(tag.keterangan.orEmpty()) }
     var noteInput by remember(tag) { mutableStateOf(tag.note.orEmpty()) }
+    var markerColorInput by remember(tag) { mutableStateOf(tag.markerColor ?: "#FF5722") }
 
     val dateStr = remember(tag.timestampEpochMs) {
         SimpleDateFormat("dd MMM yyyy, HH:mm:ss", Locale.getDefault())
@@ -241,15 +276,42 @@ fun TagDetailDialog(tag: TagEntity, onDismiss: () -> Unit) {
                     }
                 }
 
-                AsyncImage(
-                    model = imageModel,
-                    contentDescription = "Full Photo",
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(220.dp)
-                        .clip(RoundedCornerShape(12.dp)),
-                    contentScale = ContentScale.Crop
-                )
+                val hasPhoto = tag.photoPath.isNotBlank() && File(tag.photoPath).exists()
+                if (hasPhoto) {
+                    AsyncImage(
+                        model = imageModel,
+                        contentDescription = "Full Photo",
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(220.dp)
+                            .clip(RoundedCornerShape(12.dp)),
+                        contentScale = ContentScale.Crop
+                    )
+                } else {
+                    Card(
+                        colors = CardDefaults.cardColors(
+                            containerColor = MaterialTheme.colorScheme.secondaryContainer
+                        ),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Place,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary
+                            )
+                            Text(
+                                text = "Waypoint / Placemark Impor (Tanpa Foto)",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.onSecondaryContainer
+                            )
+                        }
+                    }
+                }
 
                 if (!isEditing) {
                     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -351,6 +413,11 @@ fun TagDetailDialog(tag: TagEntity, onDismiss: () -> Unit) {
                         modifier = Modifier.fillMaxWidth()
                     )
 
+                    MarkerColorPicker(
+                        selectedColorHex = markerColorInput,
+                        onColorSelected = { markerColorInput = it }
+                    )
+
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -363,7 +430,8 @@ fun TagDetailDialog(tag: TagEntity, onDismiss: () -> Unit) {
                                         jenisTiang = jenisTiangInput.ifBlank { null },
                                         segmenTiang = segmenTiangInput.ifBlank { null },
                                         keterangan = keteranganInput.ifBlank { null },
-                                        note = noteInput.ifBlank { null }
+                                        note = noteInput.ifBlank { null },
+                                        markerColor = markerColorInput
                                     )
                                     db.trackDao().updateTag(updated)
                                     withContext(Dispatchers.Main) {

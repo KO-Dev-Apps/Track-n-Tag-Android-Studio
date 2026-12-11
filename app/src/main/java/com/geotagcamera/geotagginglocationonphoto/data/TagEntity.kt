@@ -35,5 +35,6 @@ data class TagEntity(
     val namaTiang: String? = null,
     val jenisTiang: String? = null,
     val segmenTiang: String? = null,
-    val keterangan: String? = null
+    val keterangan: String? = null,
+    val markerColor: String? = null
 )
